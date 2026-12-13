@@ -1,0 +1,180 @@
+/* Minecraft-Inspired Welcome Screen, Beveled Buttons, Keycaps & Diegetic HUD Overlays */
+
+/* Panoramic scrim keeps the sunlit 3D yard vibrant while guaranteeing WCAG AA text contrast */
+.welcome-scrim {
+  background:
+    radial-gradient(ellipse at 50% 42%, rgba(10, 16, 23, 0.24) 0%, rgba(10, 16, 23, 0.62) 72%, rgba(8, 12, 18, 0.82) 100%);
+}
+
+/* Extruded chunky voxel title wordmark */
+.mc-title-block {
+  font-family: var(--font-display);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #f4f8fc;
+  text-shadow:
+    0 2px 0 #8fa3b5,
+    0 4px 0 #566a7d,
+    0 6px 0 #2b3845,
+    0 10px 24px rgba(0, 0, 0, 0.72);
+}
+
+.mc-subtitle-block {
+  font-family: var(--font-display);
+  letter-spacing: 0.22em;
+  text-transform: uppercase;
+  color: #d6e4f0;
+  text-shadow:
+    0 2px 0 #263442,
+    0 4px 12px rgba(0, 0, 0, 0.7);
+}
+
+/* Tilted Minecraft-style bouncing yellow splash tagline */
+@keyframes mcSplashPulse {
+  0%,
+  100% {
+    transform: rotate(-11deg) scale(1);
+  }
+  50% {
+    transform: rotate(-11deg) scale(1.07);
+  }
+}
+
+.mc-splash {
+  font-family: var(--font-display);
+  color: #ffe84d;
+  text-shadow:
+    2px 2px 0 #4d3b00,
+    0 4px 14px rgba(0, 0, 0, 0.65);
+  animation: mcSplashPulse 1.35s ease-in-out infinite;
+  transform-origin: center;
+}
+
+/* Classic tactile Minecraft beveled stone/steel buttons */
+.mc-btn {
+  font-family: var(--font-display);
+  background: linear-gradient(180deg, #3b4b5c 0%, #2a3745 100%);
+  border: 2px solid #0e141b;
+  box-shadow:
+    inset 0 2px 0 rgba(255, 255, 255, 0.2),
+    inset 0 -3px 0 rgba(0, 0, 0, 0.42),
+    0 4px 14px rgba(0, 0, 0, 0.42);
+  color: #f0f6fc;
+  text-shadow: 0 2px 0 rgba(0, 0, 0, 0.55);
+  transition: transform 120ms cubic-bezier(0.16, 1, 0.3, 1), filter 120ms ease, background 120ms ease;
+}
+
+.mc-btn:hover:not(:disabled) {
+  background: linear-gradient(180deg, #4b6075 0%, #344557 100%);
+  box-shadow:
+    inset 0 2px 0 rgba(255, 255, 255, 0.32),
+    inset 0 -3px 0 rgba(0, 0, 0, 0.42),
+    0 0 0 2px rgba(245, 166, 35, 0.72),
+    0 6px 18px rgba(0, 0, 0, 0.5);
+}
+
+.mc-btn:active:not(:disabled) {
+  transform: translateY(2px);
+  box-shadow:
+    inset 0 2px 4px rgba(0, 0, 0, 0.5),
+    0 2px 6px rgba(0, 0, 0, 0.4);
+}
+
+.mc-btn-primary {
+  background: linear-gradient(180deg, #f8b43c 0%, #d98512 100%);
+  color: #10161d;
+  text-shadow: 0 1px 0 rgba(255, 240, 200, 0.45);
+  box-shadow:
+    inset 0 2px 0 rgba(255, 243, 204, 0.55),
+    inset 0 -3px 0 rgba(122, 66, 4, 0.65),
+    0 6px 20px rgba(0, 0, 0, 0.48);
+}
+
+.mc-btn-primary:hover:not(:disabled) {
+  background: linear-gradient(180deg, #ffc457 0%, #e5931c 100%);
+  box-shadow:
+    inset 0 2px 0 rgba(255, 248, 222, 0.7),
+    inset 0 -3px 0 rgba(122, 66, 4, 0.65),
+    0 0 0 2px #ffe4a8,
+    0 8px 22px rgba(0, 0, 0, 0.55);
+}
+
+/* Tactile physical keycap chip for the Controls Tutorial overlay */
+.kbd-cap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 2rem;
+  padding: 0.25rem 0.5rem;
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  font-weight: 700;
+  color: #f4f8fc;
+  background: #202d3b;
+  border: 1px solid #55708a;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.16),
+    0 2px 0 #0a0f14;
+}
+
+/* Crisp toggleable CRT scanlines (compositor-only, zero backdrop-filter over WebGL) */
+.crt-scanlines {
+  background:
+    repeating-linear-gradient(
+      0deg,
+      rgba(0, 0, 0, 0.14) 0px,
+      rgba(0, 0, 0, 0.14) 1px,
+      rgba(255, 255, 255, 0.015) 1px,
+      rgba(255, 255, 255, 0.015) 3px
+    ),
+    radial-gradient(ellipse at center, transparent 64%, rgba(0, 0, 0, 0.28) 100%);
+}
+
+@keyframes timerWarnFlash {
+  0%,
+  100% {
+    background-color: #5c1214;
+    border-color: #ff4d4f;
+  }
+  50% {
+    background-color: #b52427;
+    border-color: #ffb3b4;
+  }
+}
+
+.timer-warn {
+  animation: timerWarnFlash 0.55s steps(2, end) infinite;
+}
+
+/* Diegetic 1st-Person Vessel Hiding Viewport Slit */
+.hiding-slit-overlay {
+  background:
+    linear-gradient(
+      180deg,
+      rgba(8, 12, 16, 0.94) 0%,
+      rgba(8, 12, 16, 0.94) 30%,
+      transparent 32%,
+      transparent 68%,
+      rgba(8, 12, 16, 0.94) 70%,
+      rgba(8, 12, 16, 0.94) 100%
+    ),
+    linear-gradient(
+      90deg,
+      rgba(8, 12, 16, 0.88) 0%,
+      rgba(8, 12, 16, 0.88) 12%,
+      transparent 14%,
+      transparent 86%,
+      rgba(8, 12, 16, 0.88) 88%,
+      rgba(8, 12, 16, 0.88) 100%
+    );
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mc-splash {
+    animation: none;
+    transform: rotate(-11deg);
+  }
+  .timer-warn {
+    animation: none;
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "HSE: Hide & Seek Engineering",
+  "description": "A 3D voxel industrial hide-and-seek game set in two-floor 64x64 Oil & Gas and Instant Coffee process facilities, featuring elevated catwalks, ponds, jumping, 1st/3rd-person cameras, tactical AI, character locker, and a two-floor level editor.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,73 @@
+/* Design Tokens & Base Typography */
+:root {
+  --bg-void: #0d1218;
+  --bg-panel: #141d26;
+  --bg-panel-alt: #1a2531;
+  --bg-elevated: #22303f;
+  --border-steel: #334659;
+  --border-bright: #536e88;
+  --text-main: #edf3f8;
+  --text-muted: #93a9be;
+  --amber: #f5a623;
+  --amber-bright: #ffd37d;
+  --phosphor: #39e58c;
+  --cryo: #5ce1e6;
+  --crimson: #ff4d4f;
+  --font-display: "Chakra Petch", system-ui, -apple-system, sans-serif;
+  --font-body: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", "Courier New", ui-monospace, monospace;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100vw;
+  height: 100vh;
+  overflow: hidden;
+  background: var(--bg-void);
+  color: var(--text-main);
+  font-family: var(--font-body);
+  -webkit-font-smoothing: antialiased;
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+canvas.pixel-art {
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+
+/* Subtle industrial scrollbar for side palettes & setup panels */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: #0d131a;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #334659;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #536e88;
+}
