@@ -155,6 +155,8 @@ export interface EquipmentRig {
   wheelMesh?: THREE.Object3D;
   wheelMat?: THREE.MeshStandardMaterial;
   spinMesh?: THREE.Object3D;
+  turbineRotor?: THREE.Object3D;
+  flareMesh?: THREE.Mesh;
   windSockMesh?: THREE.Object3D;
   ledMat?: THREE.MeshStandardMaterial;
   beaconMat?: THREE.MeshStandardMaterial;
@@ -808,6 +810,414 @@ export function buildEquipmentRig(
     // Side burner fuel header + thermal dial
     group.add(makeBox(0.14, 1.42, 0.14, bandMat, -0.45, 0.95, 0.15));
     attachPidGauge(group, -0.45, 1.56, 0.26, dialMat, brassMat);
+  } else if (type === TileType.COFFEE_SACK) {
+    // Stacked woven burlap coffee sacks with an open top sack overflowing with roasted coffee beans (~1.04m jumpable cover)
+    const palletMat = makeMat({ color: 0x7a5430, roughness: 0.92, metalness: 0.02 }, false);
+    const sackMat = makeMat({ map: tex.coffeeSackSide, roughness: 0.9, metalness: 0.0 }, false);
+    const beansMat = makeMat({ map: tex.coffeeBeansTop, roughness: 0.72, metalness: 0.08 }, false);
+    const tieMat = makeMat({ color: 0x5c3620, roughness: 0.85, metalness: 0.0 }, false);
+
+    // Low wooden shipping pallet base
+    group.add(makeBox(0.94, 0.1, 0.94, palletMat, 0, 0.05, 0, true, true));
+    // Two plump lower burlap sacks side-by-side
+    const sackA = makeBox(0.44, 0.44, 0.78, sackMat, -0.22, 0.32, 0.02, true, true);
+    sackA.rotation.y = 0.05;
+    group.add(sackA);
+    const sackB = makeBox(0.44, 0.44, 0.78, sackMat, 0.23, 0.32, -0.02, true, true);
+    sackB.rotation.y = -0.06;
+    group.add(sackB);
+    // Open top burlap sack brimming with dark roasted coffee beans
+    group.add(makeBox(0.68, 0.46, 0.62, [sackMat, sackMat, beansMat, sackMat, sackMat, sackMat], 0, 0.77, 0, true, true));
+    // Rolled burlap cuff & mounded coffee beans peeking over the rim
+    group.add(makeBox(0.56, 0.09, 0.5, beansMat, 0, 1.02, 0, false, true));
+    group.add(makeBox(0.72, 0.08, 0.08, tieMat, 0, 0.96, 0.31, false, false));
+    group.add(makeBox(0.72, 0.08, 0.08, tieMat, 0, 0.96, -0.31, false, false));
+  } else if (type === TileType.ROASTER_TRAY) {
+    // Copper & steel rotary coffee bean cooling tray (~0.95m jumpable cover + spinning cooling paddle + warm thermal glow)
+    const legMat = makeMat({ color: 0x2e3945, roughness: 0.78, metalness: 0.45 }, false);
+    const copperMat = makeMat({ color: 0xc26e34, roughness: 0.34, metalness: 0.74 }, false);
+    const beansMat = makeMat({ map: tex.coffeeBeansTop, roughness: 0.65, metalness: 0.1 }, false);
+    const glowMat = makeMat(
+      {
+        color: 0xff9d38,
+        emissive: new THREE.Color(0xd96114),
+        emissiveIntensity: 0.85,
+        roughness: 0.3,
+      },
+      false,
+    );
+
+    group.add(makeBox(0.92, 0.14, 0.92, legMat, 0, 0.07, 0, true, true));
+    group.add(makeBox(0.56, 0.42, 0.56, legMat, 0, 0.35, 0, true, true));
+    // Wide copper cooling pan + warm thermal vent ring
+    group.add(makeBox(0.96, 0.28, 0.96, copperMat, 0, 0.7, 0, true, true));
+    group.add(makeBox(0.98, 0.06, 0.98, glowMat, 0, 0.58, 0, false, false));
+    // Bed of freshly roasted coffee beans inside the pan
+    group.add(makeBox(0.84, 0.1, 0.84, beansMat, 0, 0.85, 0, false, true));
+    // Rotating brass agitator cooling arms
+    const paddle = new THREE.Group();
+    paddle.position.set(0, 0.94, 0);
+    paddle.add(makeBox(0.76, 0.06, 0.08, brassMat, 0, 0, 0, false, false));
+    paddle.add(makeBox(0.08, 0.06, 0.76, brassMat, 0, 0, 0, false, false));
+    paddle.add(makeBox(0.16, 0.14, 0.16, copperMat, 0, 0.03, 0, false, false));
+    group.add(paddle);
+    rig.spinMesh = paddle;
+  } else if (type === TileType.WIND_TURBINE) {
+    // Monumental 16m In-Map Green Energy Wind Turbine with spinning 3-blade rotor & red aviation beacon
+    const plinthMat = makeMat({ color: 0x3b4954, roughness: 0.86, metalness: 0.2 });
+    const towerMat = makeMat({ color: 0xeaf1f5, roughness: 0.38, metalness: 0.22 });
+    const stripeMat = makeMat({ color: 0x34d399, roughness: 0.42, metalness: 0.2 });
+    const bladeMat = makeMat({ color: 0xf7fbfd, roughness: 0.3, metalness: 0.12 });
+    const beaconMat = makeMat({
+      color: 0xff4d4f,
+      emissive: new THREE.Color(0xff2e30),
+      emissiveIntensity: 1.5,
+      roughness: 0.2,
+    });
+    rig.beaconMat = beaconMat;
+
+    // Concrete foundation pad + access door + tapered 15m tubular steel mast
+    group.add(makeBox(0.96, 0.36, 0.96, plinthMat, 0, 0.18, 0));
+    group.add(makeBox(0.78, 4.8, 0.78, towerMat, 0, 2.76, 0));
+    group.add(makeBox(0.82, 0.35, 0.82, stripeMat, 0, 2.1, 0, false, false));
+    group.add(makeBox(0.64, 5.2, 0.64, towerMat, 0, 7.76, 0));
+    group.add(makeBox(0.5, 4.8, 0.5, towerMat, 0, 12.76, 0));
+    // Nacelle housing + aviation warning beacon
+    group.add(makeBox(0.74, 0.78, 1.56, towerMat, 0, 15.42, -0.1));
+    group.add(makeBox(0.78, 0.18, 1.2, stripeMat, 0, 15.42, -0.1, false, false));
+    group.add(makeBox(0.18, 0.24, 0.18, beaconMat, 0, 15.92, -0.45, false, false));
+    // Spinning 3-blade rotor assembly
+    const rotor = new THREE.Group();
+    rotor.position.set(0, 15.42, 0.8);
+    rotor.add(makeBox(0.48, 0.48, 0.46, towerMat, 0, 0, 0.08, false, false));
+    for (let b = 0; b < 3; b++) {
+      const arm = new THREE.Group();
+      arm.rotation.z = (b * Math.PI * 2) / 3;
+      arm.add(makeBox(0.24, 4.4, 0.1, bladeMat, 0, 2.35, 0.14, false, false));
+      arm.add(makeBox(0.16, 0.55, 0.11, stripeMat, 0, 4.35, 0.14, false, false));
+      rotor.add(arm);
+    }
+    group.add(rotor);
+    rig.turbineRotor = rotor;
+  } else if (type === TileType.SOLAR_PANEL) {
+    // Ground-Mounted Tilted Photovoltaic Solar Panel Rack (~1.15m jumpable cover)
+    const baseMat = makeMat({ color: 0x384652, roughness: 0.84, metalness: 0.3 }, false);
+    const frameMat = makeMat({ color: 0xb8cdd9, roughness: 0.34, metalness: 0.78 }, false);
+    const panelMat = makeMat({ map: tex.solarPanel, roughness: 0.2, metalness: 0.72 }, false);
+    const boxMat = makeMat({ color: 0x263542, roughness: 0.5, metalness: 0.6 }, false);
+
+    group.add(makeBox(0.86, 0.1, 0.82, baseMat, 0, 0.05, 0, false, true));
+    // Twin A-frame galvanized steel stanchions
+    group.add(makeBox(0.1, 0.78, 0.1, frameMat, -0.3, 0.44, -0.22, true, false));
+    group.add(makeBox(0.1, 0.78, 0.1, frameMat, 0.3, 0.44, -0.22, true, false));
+    group.add(makeBox(0.1, 0.46, 0.1, frameMat, -0.3, 0.28, 0.24, true, false));
+    group.add(makeBox(0.1, 0.46, 0.1, frameMat, 0.3, 0.28, 0.24, true, false));
+    // Inverter junction box tucked beneath the rack
+    group.add(makeBox(0.32, 0.28, 0.22, boxMat, 0, 0.34, -0.1, false, false));
+    // Tilted photovoltaic cell panel
+    const panel = new THREE.Group();
+    panel.position.set(0, 0.88, 0);
+    panel.rotation.x = 0.42;
+    panel.add(makeBox(0.96, 0.07, 0.94, frameMat, 0, 0, 0, true, true));
+    panel.add(makeBox(0.88, 0.04, 0.86, panelMat, 0, 0.04, 0, false, true));
+    group.add(panel);
+  } else if (type === TileType.COLUMN_5F || type === TileType.COLUMN_10F) {
+    // Fully Climbable 5-Floor (15.4m) or 10-Floor (28.4m) Petrochemical Distillation Column with 180-deg Switchback Catwalks & Stairs
+    const maxFloor = type === TileType.COLUMN_10F ? 10 : 5;
+    const shaftH = maxFloor * FLOOR_HEIGHT + 2.0;
+
+    const baseMat = makeMat({ color: 0x26313d, roughness: 0.82, metalness: 0.3 });
+    const colMat = makeMat({ map: tex.columnSide, roughness: 0.36, metalness: 0.78 });
+    const collarMat = makeMat({ color: 0x334454, roughness: 0.52, metalness: 0.65 });
+    const pipeMat = makeMat({ color: 0xa4bad0, roughness: 0.28, metalness: 0.86 });
+    const deckMat = makeMat({ map: tex.catwalkGrate, roughness: 0.48, metalness: 0.68 }, false);
+    const treadMat = makeMat({ map: tex.stairTread, roughness: 0.52, metalness: 0.68 }, false);
+    const steelMat = makeMat({ color: 0x344454, roughness: 0.55, metalness: 0.74 }, false);
+    const railMat = makeMat({ color: 0xf5b82e, roughness: 0.38, metalness: 0.32 }, false);
+    const beaconMat = makeMat({
+      color: 0xff4d4f,
+      emissive: new THREE.Color(0xff2e30),
+      emissiveIntensity: 1.55,
+      roughness: 0.2,
+    });
+    rig.beaconMat = beaconMat;
+
+    // Central high-pressure distillation column shaft + reflux risers + tray collars + aviation beacon
+    group.add(makeBox(0.96, 0.32, 0.96, baseMat, 0, 0.16, 0));
+    group.add(makeBox(0.84, shaftH, 0.84, colMat, 0, 0.32 + shaftH * 0.5, 0));
+    group.add(makeBox(0.14, shaftH - 0.6, 0.14, pipeMat, 0.46, 0.32 + (shaftH - 0.6) * 0.5, 0.14, false, false));
+    group.add(makeBox(0.14, shaftH - 0.6, 0.14, pipeMat, -0.46, 0.32 + (shaftH - 0.6) * 0.5, -0.14, false, false));
+    for (let fl = 1; fl <= maxFloor; fl++) {
+      group.add(makeBox(0.96, 0.16, 0.96, collarMat, 0, fl * FLOOR_HEIGHT, 0, false, false));
+    }
+    attachPidGauge(group, 0.46, 1.55, 0.26, dialMat, brassMat);
+    // Condenser dome + dual flashing beacons on top
+    const domeY = 0.32 + shaftH;
+    group.add(makeBox(0.64, 0.36, 0.64, collarMat, 0, domeY + 0.18, 0));
+    group.add(makeBox(0.22, 0.34, 0.22, beaconMat, 0, domeY + 0.52, 0, false, false));
+
+    // Four vertical corner structural steel columns supporting the entire 3x3 catwalk tower
+    const trussH = maxFloor * FLOOR_HEIGHT;
+    for (const sx of [-1.45, 1.45]) {
+      for (const sz of [-1.45, 1.45]) {
+        group.add(makeBox(0.11, trussH, 0.11, steelMat, sx, trussH * 0.5, sz, false, false));
+      }
+    }
+
+    // Helper: add a yellow safety handrail along one edge of a 1x1 deck tile at (dx, dz, y)
+    const addDeckRail = (dx: number, dz: number, y: number, side: 'N' | 'S' | 'E' | 'W') => {
+      if (side === 'N') {
+        group.add(makeBox(1.0, 0.06, 0.055, railMat, dx, y + 0.86, dz - 0.46, false, false));
+        group.add(makeBox(1.0, 0.045, 0.045, railMat, dx, y + 0.44, dz - 0.46, false, false));
+        group.add(makeBox(0.055, 0.88, 0.055, railMat, dx - 0.45, y + 0.44, dz - 0.46, false, false));
+        group.add(makeBox(0.055, 0.88, 0.055, railMat, dx + 0.45, y + 0.44, dz - 0.46, false, false));
+      } else if (side === 'S') {
+        group.add(makeBox(1.0, 0.06, 0.055, railMat, dx, y + 0.86, dz + 0.46, false, false));
+        group.add(makeBox(1.0, 0.045, 0.045, railMat, dx, y + 0.44, dz + 0.46, false, false));
+        group.add(makeBox(0.055, 0.88, 0.055, railMat, dx - 0.45, y + 0.44, dz + 0.46, false, false));
+        group.add(makeBox(0.055, 0.88, 0.055, railMat, dx + 0.45, y + 0.44, dz + 0.46, false, false));
+      } else if (side === 'E') {
+        group.add(makeBox(0.055, 0.06, 1.0, railMat, dx + 0.46, y + 0.86, dz, false, false));
+        group.add(makeBox(0.045, 0.045, 1.0, railMat, dx + 0.46, y + 0.44, dz, false, false));
+        group.add(makeBox(0.055, 0.88, 0.055, railMat, dx + 0.46, y + 0.44, dz - 0.45, false, false));
+        group.add(makeBox(0.055, 0.88, 0.055, railMat, dx + 0.46, y + 0.44, dz + 0.45, false, false));
+      } else {
+        group.add(makeBox(0.055, 0.06, 1.0, railMat, dx - 0.46, y + 0.86, dz, false, false));
+        group.add(makeBox(0.045, 0.045, 1.0, railMat, dx - 0.46, y + 0.44, dz, false, false));
+        group.add(makeBox(0.055, 0.88, 0.055, railMat, dx - 0.46, y + 0.44, dz - 0.45, false, false));
+        group.add(makeBox(0.055, 0.88, 0.055, railMat, dx - 0.46, y + 0.44, dz + 0.45, false, false));
+      }
+    };
+
+    // Build 180-deg Switchback Stair Flights for L = 0 .. maxFloor - 1 (exact 1:1 match with buildTowerDecks!)
+    const stairSteps = 6;
+    const stepH = FLOOR_HEIGHT / stairSteps;
+    const stepD = 1.0 / stairSteps;
+    const rampLen = Math.hypot(1.0, FLOOR_HEIGHT);
+    const rampTilt = Math.atan2(FLOOR_HEIGHT, 1.0);
+
+    for (let fl = 0; fl < maxFloor; fl++) {
+      const even = fl % 2 === 0;
+      const stairSub = new THREE.Group();
+      stairSub.position.set(0, fl * FLOOR_HEIGHT, even ? -1 : 1);
+      // dir 1 (+X East) => -PI/2; dir 3 (-X West) => +PI/2
+      stairSub.rotation.y = even ? -Math.PI / 2 : Math.PI / 2;
+
+      for (let i = 0; i < stairSteps; i++) {
+        const sy = (i + 0.5) * stepH;
+        const sz = 0.5 - (i + 0.5) * stepD;
+        stairSub.add(makeBox(0.86, stepH * 0.55, stepD + 0.04, treadMat, 0, sy, sz, false, true));
+      }
+      for (const sx of [-0.45, 0.45]) {
+        const str = makeBox(0.07, 0.14, rampLen, steelMat, sx, FLOOR_HEIGHT * 0.5 - 0.05, 0, false, false);
+        str.rotation.x = rampTilt;
+        stairSub.add(str);
+        const hr = makeBox(0.05, 0.055, rampLen, railMat, sx, FLOOR_HEIGHT * 0.5 + 0.78, 0, false, false);
+        hr.rotation.x = rampTilt;
+        stairSub.add(hr);
+      }
+      group.add(stairSub);
+    }
+
+    // Build Intermediate Balcony Decks for L = 1 .. maxFloor - 1
+    for (let fl = 1; fl < maxFloor; fl++) {
+      const y = fl * FLOOR_HEIGHT;
+      if (fl % 2 === 1) {
+        // East balcony: (1,-1), (1,0), (1,1)
+        for (const dz of [-1, 0, 1]) {
+          group.add(makeBox(1.0, 0.16, 1.0, deckMat, 1, y - 0.08, dz, false, true));
+          addDeckRail(1, dz, y, 'E');
+        }
+        addDeckRail(1, -1, y, 'N');
+        addDeckRail(1, 1, y, 'S');
+      } else {
+        // West balcony: (-1,1), (-1,0), (-1,-1)
+        for (const dz of [-1, 0, 1]) {
+          group.add(makeBox(1.0, 0.16, 1.0, deckMat, -1, y - 0.08, dz, false, true));
+          addDeckRail(-1, dz, y, 'W');
+        }
+        addDeckRail(-1, -1, y, 'N');
+        addDeckRail(-1, 1, y, 'S');
+      }
+    }
+
+    // Build Top Panoramic U-Shaped Observation Deck at L = maxFloor
+    const topY = maxFloor * FLOOR_HEIGHT;
+    const stairHoleZ = maxFloor % 2 === 1 ? -1 : 1; // incoming top stair is at (0, -1) for odd maxFloor (5F) or (0, +1) for even (10F)
+    const topTiles: Array<[number, number]> = [
+      [-1, -1], [0, -1], [1, -1],
+      [-1, 0], [1, 0],
+      [-1, 1], [0, 1], [1, 1],
+    ];
+    for (const [dx, dz] of topTiles) {
+      if (dx === 0 && dz === stairHoleZ) continue; // keep stairwell opening clear
+      group.add(makeBox(1.0, 0.18, 1.0, deckMat, dx, topY - 0.09, dz, false, true));
+      if (dz === -1) addDeckRail(dx, dz, topY, 'N');
+      if (dz === 1) addDeckRail(dx, dz, topY, 'S');
+      if (dx === 1) addDeckRail(dx, dz, topY, 'E');
+      if (dx === -1) addDeckRail(dx, dz, topY, 'W');
+    }
+    // Safety guard rail on the non-entry side of the stairwell opening on top deck
+    if (stairHoleZ === -1) {
+      // 5F: stair enters NE (1,-1), so guard NW (-1,-1) East edge facing the hole
+      addDeckRail(-1, -1, topY, 'E');
+    } else {
+      // 10F: stair enters SW (-1,1), so guard SE (1,1) West edge facing the hole
+      addDeckRail(1, 1, topY, 'W');
+    }
+  } else if (type === TileType.FLARE_STACK) {
+    // Tall 10.8m Petrochemical Safety Flare Stack with flickering orange-gold combustion flame
+    const baseMat = makeMat({ color: 0x262c33, roughness: 0.88, metalness: 0.25 });
+    const pipeMat = makeMat({ color: 0x4b5866, roughness: 0.52, metalness: 0.72 });
+    const collarMat = makeMat({ color: 0xd96826, roughness: 0.42, metalness: 0.65 });
+    const tipMat = makeMat({ color: 0x22272e, roughness: 0.4, metalness: 0.8 });
+    const flameMat = makeMat(
+      {
+        color: 0xffa629,
+        emissive: new THREE.Color(0xff5500),
+        emissiveIntensity: 2.2,
+        roughness: 0.2,
+      },
+      false,
+    );
+
+    group.add(makeBox(0.94, 0.28, 0.94, baseMat, 0, 0.14, 0));
+    // Structural tripod flare legs
+    group.add(makeBox(0.14, 2.8, 0.14, baseMat, -0.34, 1.54, -0.34, true, false));
+    group.add(makeBox(0.14, 2.8, 0.14, baseMat, 0.34, 1.54, -0.34, true, false));
+    group.add(makeBox(0.14, 2.8, 0.14, baseMat, 0, 1.54, 0.38, true, false));
+    // Central high-temperature vent stack + thermal collars
+    group.add(makeBox(0.38, 9.8, 0.38, pipeMat, 0, 5.18, 0));
+    [3.0, 5.6, 8.2].forEach((cy) => {
+      group.add(makeBox(0.54, 0.14, 0.54, collarMat, 0, cy, 0, false, false));
+    });
+    group.add(makeBox(0.5, 0.32, 0.5, tipMat, 0, 10.16, 0, false, false));
+    // Animated combustion flame
+    const flame = makeBox(0.42, 0.96, 0.42, flameMat, 0, 10.78, 0, false, false);
+    group.add(flame);
+    rig.flareMesh = flame;
+    attachPidGauge(group, 0.3, 1.5, 0.3, dialMat, brassMat);
+  } else if (type === TileType.BARREL_PALLET) {
+    // Stacked 55-Gallon Oil Drums on Wooden Shipping Pallet (~1.05m jumpable cover)
+    const palletMat = makeMat({ color: 0x7d5733, roughness: 0.9, metalness: 0.02 }, false);
+    const blueDrum = makeMat({ map: tex.barrelPalletSide, roughness: 0.44, metalness: 0.62 }, false);
+    const yellowDrum = makeMat({ color: 0xe6a822, roughness: 0.46, metalness: 0.55 }, false);
+    const lidMat = makeMat({ color: 0x263340, roughness: 0.45, metalness: 0.72 }, false);
+
+    group.add(makeBox(0.96, 0.12, 0.96, palletMat, 0, 0.06, 0, true, true));
+    const coords: Array<[number, number, THREE.Material]> = [
+      [-0.23, -0.23, blueDrum],
+      [0.23, -0.23, yellowDrum],
+      [-0.23, 0.23, yellowDrum],
+      [0.23, 0.23, blueDrum],
+    ];
+    for (const [bx, bz, dMat] of coords) {
+      group.add(makeBox(0.38, 0.88, 0.38, [dMat, dMat, lidMat, lidMat, dMat, dMat], bx, 0.56, bz, true, true));
+      group.add(makeBox(0.41, 0.05, 0.41, lidMat, bx, 0.99, bz, false, false));
+    }
+  } else if (type === TileType.WELLHEAD_SKID) {
+    // Oilfield Christmas-Tree Pressure Valve Manifold Skid (~1.18m jumpable cover)
+    const skidMat = makeMat({ color: 0x29333d, roughness: 0.85, metalness: 0.35 }, false);
+    const redValve = makeMat({ color: 0xc9322c, roughness: 0.36, metalness: 0.62 }, false);
+    const flangeMat = makeMat({ color: 0x5c6e80, roughness: 0.42, metalness: 0.78 }, false);
+
+    group.add(makeBox(0.92, 0.16, 0.92, skidMat, 0, 0.08, 0, true, true));
+    // Vertical master Christmas-tree body + bolted flanges
+    group.add(makeBox(0.3, 0.94, 0.3, redValve, 0, 0.63, 0, true, true));
+    group.add(makeBox(0.42, 0.08, 0.42, flangeMat, 0, 0.36, 0, false, false));
+    group.add(makeBox(0.42, 0.08, 0.42, flangeMat, 0, 0.88, 0, false, false));
+    // Horizontal wing choke manifolds + brass handwheels
+    group.add(makeBox(0.84, 0.2, 0.2, redValve, 0, 0.62, 0, true, false));
+    group.add(makeBox(0.08, 0.34, 0.34, brassMat, -0.44, 0.62, 0, false, false));
+    group.add(makeBox(0.08, 0.34, 0.34, brassMat, 0.44, 0.62, 0, false, false));
+    // Top crown pressure gauge
+    attachPidGauge(group, 0, 1.12, 0, dialMat, brassMat);
+  } else if (type === TileType.NOODLE_CRATE) {
+    // Ramen Carton Shipping Pallet Stack (~1.08m jumpable cover)
+    const palletMat = makeMat({ color: 0x26659e, roughness: 0.62, metalness: 0.15 }, false);
+    const boxMat = makeMat({ map: tex.noodleCrateSide, roughness: 0.86, metalness: 0.02 }, false);
+    const tapeMat = makeMat({ color: 0xe6c896, roughness: 0.75, metalness: 0.02 }, false);
+
+    // Blue hygienic plastic food-grade pallet
+    group.add(makeBox(0.96, 0.12, 0.96, palletMat, 0, 0.06, 0, true, true));
+    // Lower tier cartons
+    group.add(makeBox(0.45, 0.46, 0.88, boxMat, -0.23, 0.35, 0, true, true));
+    group.add(makeBox(0.45, 0.46, 0.88, boxMat, 0.23, 0.35, 0, true, true));
+    // Upper tier cartons (rotated slightly for hand-stacked charm)
+    const topA = makeBox(0.84, 0.46, 0.42, boxMat, 0, 0.81, -0.21, true, true);
+    topA.rotation.y = 0.04;
+    group.add(topA);
+    const topB = makeBox(0.82, 0.44, 0.4, boxMat, 0.02, 0.8, 0.22, true, true);
+    topB.rotation.y = -0.05;
+    group.add(topB);
+    group.add(makeBox(0.84, 0.03, 0.08, tapeMat, 0, 1.05, -0.21, false, false));
+  } else if (type === TileType.SPICE_HOPPER) {
+    // Stainless Seasoning Powder Hopper Bin (~1.12m jumpable cover)
+    const steelMat = makeMat({ color: 0x9eb2c2, roughness: 0.28, metalness: 0.84 }, false);
+    const frameMat = makeMat({ color: 0x415261, roughness: 0.5, metalness: 0.7 }, false);
+    const spiceMat = makeMat({ color: 0xf28c28, roughness: 0.88, metalness: 0.02 }, false);
+
+    // Four stainless legs + bottom discharge chute
+    for (const lx of [-0.36, 0.36]) {
+      for (const lz of [-0.36, 0.36]) {
+        group.add(makeBox(0.08, 0.62, 0.08, frameMat, lx, 0.31, lz, true, false));
+      }
+    }
+    group.add(makeBox(0.32, 0.26, 0.32, steelMat, 0, 0.34, 0, true, false));
+    // Stepped conical stainless hopper body
+    group.add(makeBox(0.62, 0.24, 0.62, steelMat, 0, 0.58, 0, true, true));
+    group.add(makeBox(0.88, 0.36, 0.88, steelMat, 0, 0.88, 0, true, true));
+    // Mound of vibrant golden-orange ramen seasoning powder
+    group.add(makeBox(0.76, 0.1, 0.76, spiceMat, 0, 1.08, 0, false, true));
+    group.add(makeBox(0.48, 0.07, 0.48, spiceMat, 0, 1.13, 0, false, false));
+  } else if (type === TileType.MILK_CHURN) {
+    // Cluster of Polished Stainless Dairy Milk Churns + Blue Bottle Crate (~0.92m jumpable cover)
+    const steelMat = makeMat({ color: 0xdbe6ee, roughness: 0.22, metalness: 0.88 }, false);
+    const crateMat = makeMat({ color: 0x2b74b8, roughness: 0.58, metalness: 0.15 }, false);
+    const milkMat = makeMat({ color: 0xf7fbff, roughness: 0.32, metalness: 0.05 }, false);
+
+    // Two tall polished dairy milk churns with brass side handles & domed lids
+    const churnPos: Array<[number, number]> = [[-0.22, -0.18], [0.22, -0.14]];
+    for (const [cx, cz] of churnPos) {
+      group.add(makeBox(0.34, 0.62, 0.34, steelMat, cx, 0.31, cz, true, true));
+      group.add(makeBox(0.24, 0.18, 0.24, steelMat, cx, 0.71, cz, true, false));
+      group.add(makeBox(0.28, 0.08, 0.28, brassMat, cx, 0.84, cz, false, false));
+      group.add(makeBox(0.42, 0.07, 0.07, brassMat, cx, 0.52, cz, false, false));
+    }
+    // Front blue dairy milk-bottle crate
+    group.add(makeBox(0.56, 0.34, 0.38, crateMat, 0.04, 0.17, 0.26, true, true));
+    group.add(makeBox(0.44, 0.12, 0.26, milkMat, 0.04, 0.36, 0.26, false, false));
+  } else if (type === TileType.FARM_TRACTOR) {
+    // Classic Red & Yellow Voxel Farm Utility Tractor (~1.95m tall landmark cover)
+    const hoodMat = makeMat({ map: tex.tractorSide, roughness: 0.42, metalness: 0.38 });
+    const redMat = makeMat({ color: 0xc92e28, roughness: 0.42, metalness: 0.38 });
+    const yellowMat = makeMat({ color: 0xf5c22e, roughness: 0.38, metalness: 0.25 });
+    const tireMat = makeMat({ color: 0x1c2126, roughness: 0.9, metalness: 0.05 });
+    const darkMat = makeMat({ color: 0x2d3640, roughness: 0.6, metalness: 0.55 });
+    const glassMat = makeMat({ color: 0x99d9f2, roughness: 0.15, metalness: 0.3, transparent: true, opacity: 0.65 });
+
+    // Big chunky rear tractor tires + yellow rims
+    group.add(makeBox(0.24, 0.76, 0.76, tireMat, -0.4, 0.38, -0.14));
+    group.add(makeBox(0.24, 0.76, 0.76, tireMat, 0.4, 0.38, -0.14));
+    group.add(makeBox(0.28, 0.36, 0.36, yellowMat, -0.4, 0.38, -0.14, false, false));
+    group.add(makeBox(0.28, 0.36, 0.36, yellowMat, 0.4, 0.38, -0.14, false, false));
+    // Smaller front steering wheels
+    group.add(makeBox(0.18, 0.46, 0.46, tireMat, -0.36, 0.23, 0.34));
+    group.add(makeBox(0.18, 0.46, 0.46, tireMat, 0.36, 0.23, 0.34));
+    group.add(makeBox(0.22, 0.2, 0.2, yellowMat, -0.36, 0.23, 0.34, false, false));
+    group.add(makeBox(0.22, 0.2, 0.2, yellowMat, 0.36, 0.23, 0.34, false, false));
+    // Engine chassis & red-and-yellow louvered hood
+    group.add(makeBox(0.56, 0.36, 0.88, darkMat, 0, 0.42, 0.04));
+    group.add(makeBox(0.52, 0.52, 0.62, hoodMat, 0, 0.82, 0.16));
+    // Tall black exhaust chimney stack
+    group.add(makeBox(0.1, 0.78, 0.1, darkMat, 0.22, 1.38, 0.28, true, false));
+    // Elevated operator roll-cage cab & red roof
+    group.add(makeBox(0.68, 0.74, 0.5, glassMat, 0, 1.32, -0.16, false, false));
+    group.add(makeBox(0.08, 0.82, 0.08, darkMat, -0.32, 1.34, -0.38, false, false));
+    group.add(makeBox(0.08, 0.82, 0.08, darkMat, 0.32, 1.34, -0.38, false, false));
+    group.add(makeBox(0.08, 0.82, 0.08, darkMat, -0.32, 1.34, 0.08, false, false));
+    group.add(makeBox(0.08, 0.82, 0.08, darkMat, 0.32, 1.34, 0.08, false, false));
+    group.add(makeBox(0.78, 0.14, 0.64, redMat, 0, 1.82, -0.15));
   }
 
   return rig;

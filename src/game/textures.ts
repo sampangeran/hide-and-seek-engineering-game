@@ -81,6 +81,11 @@ export interface VoxelTextureSet {
   perimeterCleanPanel: THREE.CanvasTexture;
   perimeterBrick: THREE.CanvasTexture;
   securityMesh: THREE.CanvasTexture;
+  coffeeSackSide: THREE.CanvasTexture;
+  coffeeBeansTop: THREE.CanvasTexture;
+  barrelPalletSide: THREE.CanvasTexture;
+  noodleCrateSide: THREE.CanvasTexture;
+  tractorSide: THREE.CanvasTexture;
   previewUrls: Record<number, string>;
   upperPreviewUrls: Record<number, string>;
   dispose: () => void;
@@ -994,6 +999,223 @@ export function createVoxelTextures(maxAniso: number): VoxelTextureSet {
     g.fillRect(0, 15, 16, 1);
   });
 
+  // 38b. New Themed Facility Accessories (Coffee Sacks, Roaster, Wind Turbine, Columns 5F/10F, Flare, Barrels, Wellhead, Noodle Crate, Spice Hopper, Milk Churn, Tractor)
+  const cCoffeeSackSide = makePixelCanvas(16, (g) => {
+    g.fillStyle = '#a88356';
+    g.fillRect(0, 0, 16, 16);
+    for (let y = 0; y < 16; y += 2) {
+      for (let x = 0; x < 16; x += 2) {
+        g.fillStyle = (x + y) % 4 === 0 ? '#bd9666' : '#8f6c42';
+        g.fillRect(x, y, 1, 1);
+      }
+    }
+    // Red-brown burlap stripe + roasted coffee bean emblem
+    g.fillStyle = '#733822';
+    g.fillRect(0, 2, 16, 2);
+    g.fillRect(0, 12, 16, 2);
+    g.fillStyle = '#472617';
+    g.fillRect(6, 5, 4, 6);
+    g.fillStyle = '#d4aa78';
+    g.fillRect(7, 6, 1, 4);
+  });
+
+  const cCoffeeBeansTop = makePixelCanvas(16, (g) => {
+    g.fillStyle = '#422212';
+    g.fillRect(0, 0, 16, 16);
+    const beans = [
+      [1, 1], [5, 2], [10, 1], [13, 3],
+      [2, 5], [7, 6], [11, 6], [4, 9],
+      [9, 10], [13, 10], [1, 12], [6, 13], [11, 13],
+    ];
+    for (const [bx, by] of beans) {
+      g.fillStyle = '#6b3a1e';
+      g.fillRect(bx, by, 3, 2);
+      g.fillStyle = '#291208';
+      g.fillRect(bx + 1, by, 1, 2);
+    }
+  });
+
+  const cRoasterIcon = makePixelCanvas(16, (g) => {
+    g.fillStyle = '#242d36';
+    g.fillRect(0, 0, 16, 16);
+    g.fillStyle = '#b86c32';
+    g.fillRect(2, 5, 12, 8);
+    g.fillStyle = '#4f2814';
+    g.fillRect(3, 4, 10, 4);
+    g.fillStyle = '#7a4222';
+    g.fillRect(4, 5, 3, 2);
+    g.fillRect(9, 5, 3, 2);
+    g.fillStyle = '#e0a24b';
+    g.fillRect(7, 2, 2, 5);
+    g.fillRect(4, 3, 8, 1);
+  });
+
+  const cTurbineIcon = makePixelCanvas(16, (g) => {
+    g.fillStyle = '#2d7fb8';
+    g.fillRect(0, 0, 16, 16);
+    g.fillStyle = '#4e9143';
+    g.fillRect(0, 13, 16, 3);
+    g.fillStyle = '#eef4f7';
+    g.fillRect(7, 6, 2, 9);
+    // 3 rotor blades
+    g.fillRect(7, 1, 2, 5);
+    g.fillRect(2, 7, 5, 2);
+    g.fillRect(9, 8, 5, 2);
+    g.fillStyle = '#34d399';
+    g.fillRect(7, 5, 2, 2);
+  });
+
+  const cColumn5fIcon = makePixelCanvas(16, (g) => {
+    g.fillStyle = '#1f2b36';
+    g.fillRect(0, 0, 16, 16);
+    g.fillStyle = '#8aa1b5';
+    g.fillRect(6, 2, 4, 13);
+    // 5 amber catwalk decks
+    g.fillStyle = '#f5b82e';
+    for (let y = 3; y <= 13; y += 2) {
+      g.fillRect(2, y, 12, 1);
+    }
+    g.fillStyle = '#ff4d4f';
+    g.fillRect(7, 1, 2, 1);
+  });
+
+  const cColumn10fIcon = makePixelCanvas(16, (g) => {
+    g.fillStyle = '#17212b';
+    g.fillRect(0, 0, 16, 16);
+    g.fillStyle = '#a3bdd1';
+    g.fillRect(6, 1, 4, 15);
+    // Dense cyan + amber catwalk tiers
+    for (let y = 2; y <= 14; y += 2) {
+      g.fillStyle = y % 4 === 0 ? '#5ce1e6' : '#f5b82e';
+      g.fillRect(1, y, 14, 1);
+    }
+    g.fillStyle = '#ff4d4f';
+    g.fillRect(7, 0, 2, 1);
+  });
+
+  const cFlareIcon = makePixelCanvas(16, (g) => {
+    g.fillStyle = '#1d222b';
+    g.fillRect(0, 0, 16, 16);
+    g.fillStyle = '#627382';
+    g.fillRect(7, 6, 2, 9);
+    g.fillRect(4, 13, 8, 2);
+    // Flickering combustion flame
+    g.fillStyle = '#ff5912';
+    g.fillRect(5, 2, 6, 4);
+    g.fillStyle = '#ffbf2e';
+    g.fillRect(6, 1, 4, 4);
+    g.fillStyle = '#fff3ad';
+    g.fillRect(7, 3, 2, 2);
+  });
+
+  const cBarrelPalletSide = makePixelCanvas(16, (g) => {
+    g.fillStyle = '#245d8c';
+    g.fillRect(0, 0, 16, 16);
+    g.fillStyle = '#387cb3';
+    g.fillRect(2, 0, 4, 16);
+    g.fillStyle = '#194266';
+    g.fillRect(12, 0, 4, 16);
+    // Corrugated steel drum ribs & yellow hazard band
+    g.fillStyle = '#142c42';
+    g.fillRect(0, 4, 16, 1);
+    g.fillRect(0, 11, 16, 1);
+    g.fillStyle = '#f5b81d';
+    g.fillRect(0, 6, 16, 4);
+    g.fillStyle = '#1b222a';
+    g.fillRect(6, 7, 4, 2);
+  });
+
+  const cWellheadIcon = makePixelCanvas(16, (g) => {
+    g.fillStyle = '#222d38';
+    g.fillRect(0, 0, 16, 16);
+    g.fillStyle = '#c9342c';
+    g.fillRect(6, 3, 4, 11);
+    g.fillRect(2, 6, 12, 3);
+    g.fillStyle = '#f5b82e';
+    g.fillRect(1, 5, 2, 5);
+    g.fillRect(13, 5, 2, 5);
+    g.fillStyle = '#eef4f8';
+    g.fillRect(6, 1, 4, 3);
+  });
+
+  const cNoodleCrateSide = makePixelCanvas(16, (g) => {
+    g.fillStyle = '#c99b63';
+    g.fillRect(0, 0, 16, 16);
+    g.fillStyle = '#a67b46';
+    g.fillRect(0, 0, 16, 1);
+    g.fillRect(0, 15, 16, 1);
+    g.fillRect(0, 0, 1, 16);
+    g.fillRect(15, 0, 1, 16);
+    // Bright ramen red/gold shipping label
+    g.fillStyle = '#d9322c';
+    g.fillRect(2, 3, 12, 9);
+    g.fillStyle = '#ffd04d';
+    g.fillRect(4, 5, 8, 5);
+    g.fillStyle = '#ffffff';
+    g.fillRect(5, 7, 6, 2);
+  });
+
+  const cSpiceHopperIcon = makePixelCanvas(16, (g) => {
+    g.fillStyle = '#243340';
+    g.fillRect(0, 0, 16, 16);
+    g.fillStyle = '#f28c28';
+    g.fillRect(3, 3, 10, 3);
+    g.fillStyle = '#b4c6d4';
+    g.fillRect(2, 5, 12, 4);
+    g.fillRect(4, 9, 8, 3);
+    g.fillRect(6, 12, 4, 2);
+    g.fillStyle = '#536778';
+    g.fillRect(3, 9, 1, 6);
+    g.fillRect(12, 9, 1, 6);
+  });
+
+  const cMilkChurnIcon = makePixelCanvas(16, (g) => {
+    g.fillStyle = '#3f6e49';
+    g.fillRect(0, 0, 16, 16);
+    g.fillStyle = '#d8e3eb';
+    g.fillRect(4, 5, 8, 9);
+    g.fillRect(5, 3, 6, 2);
+    g.fillStyle = '#ffffff';
+    g.fillRect(5, 6, 2, 7);
+    g.fillStyle = '#d4a244';
+    g.fillRect(3, 6, 1, 3);
+    g.fillRect(12, 6, 1, 3);
+  });
+
+  const cTractorSide = makePixelCanvas(16, (g) => {
+    g.fillStyle = '#c92e28';
+    g.fillRect(0, 0, 16, 16);
+    g.fillStyle = '#a3211c';
+    g.fillRect(0, 0, 16, 2);
+    g.fillRect(0, 14, 16, 2);
+    // Yellow stripe + engine grille louvers
+    g.fillStyle = '#f5c22e';
+    g.fillRect(0, 7, 16, 2);
+    g.fillStyle = '#24292e';
+    for (let x = 2; x <= 12; x += 2) {
+      g.fillRect(x, 3, 1, 3);
+      g.fillRect(x, 10, 1, 3);
+    }
+  });
+
+  const cTractorIcon = makePixelCanvas(16, (g) => {
+    g.fillStyle = '#4e9143';
+    g.fillRect(0, 0, 16, 16);
+    // Red hood & cab
+    g.fillStyle = '#c92e28';
+    g.fillRect(2, 6, 8, 5);
+    g.fillRect(8, 3, 5, 8);
+    g.fillStyle = '#f5c22e';
+    g.fillRect(2, 8, 11, 1);
+    // Big rear wheel & small front wheel
+    g.fillStyle = '#1d2228';
+    g.fillRect(9, 9, 5, 5);
+    g.fillRect(2, 10, 4, 4);
+    g.fillStyle = '#f5c22e';
+    g.fillRect(11, 11, 2, 2);
+    g.fillRect(3, 11, 2, 2);
+  });
+
   const previewUrls: Record<number, string> = {
     [TileType.FLOOR]: cFloorChem.toDataURL(),
     [TileType.WALL]: cWallSide.toDataURL(),
@@ -1032,6 +1254,19 @@ export function createVoxelTextures(maxAniso: number): VoxelTextureSet {
     [TileType.ELECTROLYZER]: cElectrolyzer.toDataURL(),
     [TileType.FURNACE]: cFurnace.toDataURL(),
     [TileType.BARN_WALL]: cBarnWallSide.toDataURL(),
+    [TileType.COFFEE_SACK]: cCoffeeSackSide.toDataURL(),
+    [TileType.ROASTER_TRAY]: cRoasterIcon.toDataURL(),
+    [TileType.WIND_TURBINE]: cTurbineIcon.toDataURL(),
+    [TileType.SOLAR_PANEL]: cSolarPanel.toDataURL(),
+    [TileType.COLUMN_5F]: cColumn5fIcon.toDataURL(),
+    [TileType.COLUMN_10F]: cColumn10fIcon.toDataURL(),
+    [TileType.FLARE_STACK]: cFlareIcon.toDataURL(),
+    [TileType.BARREL_PALLET]: cBarrelPalletSide.toDataURL(),
+    [TileType.WELLHEAD_SKID]: cWellheadIcon.toDataURL(),
+    [TileType.NOODLE_CRATE]: cNoodleCrateSide.toDataURL(),
+    [TileType.SPICE_HOPPER]: cSpiceHopperIcon.toDataURL(),
+    [TileType.MILK_CHURN]: cMilkChurnIcon.toDataURL(),
+    [TileType.FARM_TRACTOR]: cTractorIcon.toDataURL(),
   };
 
   const upperPreviewUrls: Record<number, string> = {
@@ -1245,6 +1480,11 @@ export function createVoxelTextures(maxAniso: number): VoxelTextureSet {
     perimeterCleanPanel: reg(cPerimeterCleanPanel),
     perimeterBrick: reg(cPerimeterBrick),
     securityMesh: reg(cSecurityMesh, true),
+    coffeeSackSide: reg(cCoffeeSackSide),
+    coffeeBeansTop: reg(cCoffeeBeansTop),
+    barrelPalletSide: reg(cBarrelPalletSide),
+    noodleCrateSide: reg(cNoodleCrateSide),
+    tractorSide: reg(cTractorSide),
     previewUrls,
     upperPreviewUrls,
     dispose: () => {

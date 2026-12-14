@@ -6,6 +6,7 @@ import {
   HudSnapshot,
   ShiftConfig,
   STUN_COOLDOWN,
+  STUN_DURATION,
   STUN_RANGE,
 } from '../game/types';
 import { formatTimer } from './uiData';
@@ -83,16 +84,20 @@ export const GameHud: React.FC<GameHudProps> = ({
   const isEndgameReveal = hud.endgameRevealTimer > 0 && isPlaying;
   const isSeekerStunned = hud.seekerStunTimer > 0 && isPlaying;
   const isGrace = hud.graceTimer > 0 && isPlaying;
+  const isSeekerMoveLocked = config.role === 'seeker' && (isGrace || isSeekerStunned);
+  const stunWhiteOpacity = isSeekerStunned
+    ? Math.max(0, Math.min(1, hud.seekerStunTimer / STUN_DURATION))
+    : 0;
   const meterColor =
     hud.meter >= 75 ? '#ff4d4f' : hud.meter >= 45 ? '#f5a623' : '#39e58c';
 
   return (
     <>
-      {/* Seeker Stunned Peripheral Electric-Cyan Lockout Frame */}
+      {/* Seeker Stunned Full-Viewport Whiteout Flash (Peak solid white -> smooth monotonic fade over 3.5s) */}
       {isSeekerStunned && config.role === 'seeker' && (
         <div
-          className="pointer-events-none fixed inset-0 z-10 border-4 border-[#5ce1e6]/85"
-          style={{ boxShadow: 'inset 0 0 56px rgba(92, 225, 230, 0.34)' }}
+          className="pointer-events-none fixed inset-0 z-[15] bg-white transition-opacity duration-75 ease-linear"
+          style={{ opacity: stunWhiteOpacity }}
         />
       )}
 
@@ -216,10 +221,18 @@ export const GameHud: React.FC<GameHudProps> = ({
             <span>·</span>
             <span
               className={`font-mono-num font-bold shrink-0 ${
-                hud.playerFloor === 1 ? 'text-[#5ce1e6]' : 'text-[#c4ffe0]'
+                hud.playerFloor >= 2
+                  ? 'text-[#f5a623]'
+                  : hud.playerFloor === 1
+                    ? 'text-[#5ce1e6]'
+                    : 'text-[#c4ffe0]'
               }`}
             >
-              {hud.playerFloor === 1 ? 'F1 CATWALK' : 'F0 GROUND'}
+              {hud.playerFloor >= 2
+                ? `F${hud.playerFloor} TOWER`
+                : hud.playerFloor === 1
+                  ? 'F1 CATWALK'
+                  : 'F0 GROUND'}
             </span>
             {hud.zoneLabel && (
               <>
@@ -306,16 +319,20 @@ export const GameHud: React.FC<GameHudProps> = ({
               className={
                 config.role === 'seeker' && isEndgameReveal
                   ? 'text-[#ff7878] font-mono-num'
-                  : hud.playerFloor === 1
-                    ? 'text-[#5ce1e6]'
-                    : 'text-[#c4ffe0]'
+                  : hud.playerFloor >= 2
+                    ? 'text-[#f5a623] font-mono-num'
+                    : hud.playerFloor === 1
+                      ? 'text-[#5ce1e6]'
+                      : 'text-[#c4ffe0]'
               }
             >
               {config.role === 'seeker' && isEndgameReveal
                 ? `PING ${hud.endgameRevealTimer.toFixed(1)}s`
-                : hud.playerFloor === 1
-                  ? 'F1 DECK'
-                  : 'F0 YARD'}
+                : hud.playerFloor >= 2
+                  ? `F${hud.playerFloor} TOWER`
+                  : hud.playerFloor === 1
+                    ? 'F1 DECK'
+                    : 'F0 YARD'}
             </span>
             <button
               onClick={onToggleMinimapFull}
@@ -340,17 +357,19 @@ export const GameHud: React.FC<GameHudProps> = ({
         </div>
       )}
 
-      {/* Phase Banners & Active Statuses */}
+      {/* Phase Banners & Active Statuses (stacked above Seeker whiteout so countdown stays legible) */}
       {isPlaying && (
-        <div className="pointer-events-none fixed top-14 sm:top-16 left-0 right-0 z-10 flex flex-col items-center gap-1 px-3">
+        <div className="pointer-events-none fixed top-14 sm:top-16 left-0 right-0 z-20 flex flex-col items-center gap-1 px-3">
           {hud.zoneLabel && (
             <div className="lg:hidden bg-[#101821]/85 border border-[#36495c] px-2.5 py-0.5 text-[10px] font-bold tracking-widest uppercase text-[#a8bdd1]">
               {hud.zoneLabel}
             </div>
           )}
           {isGrace && (
-            <div className="bg-[#0f241c] border-2 border-[#39e58c] px-3 py-1 text-[11px] sm:text-xs font-mono-num font-bold tracking-widest uppercase text-[#b8ffda]">
-              OPENING SCATTER GRACE — {hud.graceTimer.toFixed(1)}s
+            <div className="bg-[#0f241c] border-2 border-[#39e58c] px-3 py-1 text-[11px] sm:text-xs font-mono-num font-bold tracking-widest uppercase text-[#b8ffda] text-center">
+              {config.role === 'seeker'
+                ? `OPENING GRACE — HOLD POSITION (${hud.graceTimer.toFixed(1)}s)`
+                : `OPENING SCATTER GRACE — ${hud.graceTimer.toFixed(1)}s`}
             </div>
           )}
           {isWarning && (
@@ -366,9 +385,15 @@ export const GameHud: React.FC<GameHudProps> = ({
             </div>
           )}
           {isSeekerStunned && (
-            <div className="bg-[#0e2633]/96 border-2 border-[#5ce1e6] px-3.5 py-1 text-[11px] sm:text-xs font-mono-num font-bold tracking-wider uppercase text-[#d8fcff] text-center">
+            <div
+              className={`px-3.5 py-1 text-[11px] sm:text-xs font-mono-num font-bold tracking-wider uppercase text-center shadow-lg ${
+                config.role === 'seeker'
+                  ? 'bg-[#0d141c] border-2 border-[#1f2e3d] text-white'
+                  : 'bg-[#0e2633]/96 border-2 border-[#5ce1e6] text-[#d8fcff]'
+              }`}
+            >
               {config.role === 'seeker'
-                ? `STUNNED — MOVEMENT, SIGHT & TAGS LOCKED (${hud.seekerStunTimer.toFixed(1)}s)`
+                ? `STUNNED — VISION BLINDED & LOCKED (${hud.seekerStunTimer.toFixed(1)}s)`
                 : `SEEKER STUNNED — ${hud.seekerStunTimer.toFixed(1)}s`}
             </div>
           )}
@@ -739,22 +764,26 @@ export const GameHud: React.FC<GameHudProps> = ({
             <button
               onPointerDown={(e) => {
                 e.stopPropagation();
-                onJump();
+                if (!isSeekerMoveLocked) onJump();
               }}
+              disabled={isSeekerMoveLocked}
               style={{ touchAction: 'none' }}
               className={`min-h-[54px] min-w-[80px] px-3 py-2 border-2 text-xs font-bold uppercase tracking-wider cursor-pointer ${
-                hud.airborne
-                  ? 'bg-[#15343d] border-[#5ce1e6] text-[#d6fcff]'
-                  : 'bg-[#182532]/95 active:bg-[#23374a] border-[#5ce1e6] text-[#d6fcff]'
+                isSeekerMoveLocked
+                  ? 'bg-[#151e27]/90 border-[#36495c] text-[#6d8296] cursor-not-allowed'
+                  : hud.airborne
+                    ? 'bg-[#15343d] border-[#5ce1e6] text-[#d6fcff]'
+                    : 'bg-[#182532]/95 active:bg-[#23374a] border-[#5ce1e6] text-[#d6fcff]'
               }`}
             >
               <div className="text-[10px] opacity-80">{touchControls ? 'TAP' : '[SPACE]'}</div>
-              <div>JUMP</div>
+              <div>{isSeekerMoveLocked ? 'LOCKED' : 'JUMP'}</div>
             </button>
 
             <button
               onPointerDown={(e) => {
                 e.stopPropagation();
+                if (isSeekerMoveLocked) return;
                 e.currentTarget.setPointerCapture(e.pointerId);
                 onSprintHeld(true);
               }}
@@ -766,15 +795,18 @@ export const GameHud: React.FC<GameHudProps> = ({
                 e.stopPropagation();
                 onSprintHeld(false);
               }}
+              disabled={isSeekerMoveLocked}
               style={{ touchAction: 'none' }}
               className={`min-h-[54px] min-w-[84px] px-3 py-2 border-2 text-xs font-bold uppercase tracking-wider cursor-pointer ${
-                hud.sprintingNow
-                  ? 'bg-[#3d280c] border-[#f5a623] text-[#ffe2ad]'
-                  : 'bg-[#151e27]/95 active:bg-[#223242] border-[#536e88] text-[#dde7f0]'
+                isSeekerMoveLocked
+                  ? 'bg-[#151e27]/90 border-[#36495c] text-[#6d8296] cursor-not-allowed'
+                  : hud.sprintingNow
+                    ? 'bg-[#3d280c] border-[#f5a623] text-[#ffe2ad]'
+                    : 'bg-[#151e27]/95 active:bg-[#223242] border-[#536e88] text-[#dde7f0]'
               }`}
             >
               <div className="text-[10px] opacity-80">{touchControls ? 'HOLD' : '[SHIFT]'}</div>
-              <div>SPRINT</div>
+              <div>{isSeekerMoveLocked ? 'LOCKED' : 'SPRINT'}</div>
             </button>
           </div>
         </div>

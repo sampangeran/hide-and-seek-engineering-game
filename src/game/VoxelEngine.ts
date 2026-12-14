@@ -66,6 +66,7 @@ import {
   Role,
   ShiftConfig,
   SPOT_LOCK_DURATION,
+  STUN_DURATION,
   STUN_RANGE,
   TileType,
   UpperTileType,
@@ -961,7 +962,17 @@ export class VoxelEngine {
   public triggerJump(): void {
     if (this.gameState !== 'PLAYING' || !this.world) return;
     const pl = getPlayerEntity(this.world, this.config);
-    if (pl && !pl.eliminated) requestEntityJump(pl);
+    if (!pl || pl.eliminated) return;
+    if (pl.stunTimer > 0) return;
+    if (pl.role === 'seeker' && this.world.graceTimer > 0) return;
+    requestEntityJump(pl);
+  }
+
+  private clampLookPitch(nextPitch: number): number {
+    const isFirstPerson = this.config.role === 'seeker' || this.config.cameraMode === 'first';
+    return isFirstPerson
+      ? Math.max(-1.18, Math.min(1.15, nextPitch))
+      : Math.max(-0.85, Math.min(0.65, nextPitch));
   }
 
   public cycleSpectate(delta: number): void {
@@ -1650,14 +1661,59 @@ export class VoxelEngine {
           r = 72;
           g = 86;
           b = 98;
+        } else if (t === TileType.COLUMN_5F) {
+          r = 245;
+          g = 178;
+          b = 56;
+        } else if (t === TileType.COLUMN_10F) {
+          r = 92;
+          g = 232;
+          b = 242;
+        } else if (t === TileType.FLARE_STACK) {
+          r = 255;
+          g = 114;
+          b = 32;
+        } else if (t === TileType.WIND_TURBINE) {
+          r = 228;
+          g = 244;
+          b = 248;
+        } else if (t === TileType.SOLAR_PANEL) {
+          r = 46;
+          g = 114;
+          b = 198;
+        } else if (t === TileType.COFFEE_SACK || t === TileType.ROASTER_TRAY) {
+          r = 186;
+          g = 132;
+          b = 76;
+        } else if (t === TileType.BARREL_PALLET || t === TileType.WELLHEAD_SKID) {
+          r = 66;
+          g = 136;
+          b = 186;
+        } else if (t === TileType.NOODLE_CRATE || t === TileType.SPICE_HOPPER) {
+          r = 224;
+          g = 148;
+          b = 72;
+        } else if (t === TileType.MILK_CHURN) {
+          r = 214;
+          g = 228;
+          b = 238;
+        } else if (t === TileType.FARM_TRACTOR) {
+          r = 214;
+          g = 56;
+          b = 48;
         } else if (t === TileType.CRYO_RACK || t === TileType.CIP_ZONE) {
           r = 48;
           g = 108;
           b = 128;
         }
 
-        // Overlay elevated Floor 1 Catwalks as crisp cyan-slate decking
-        if (hasUpperDeck(ut)) {
+        // Overlay elevated Floor 1 Catwalks or Multi-Floor Tower Catwalk Rings
+        const hasTowerDeck = w.towerDecks && w.towerDecks.has(`${x},${z}`);
+        if (hasTowerDeck) {
+          r = Math.round(r * 0.25 + 240 * 0.75);
+          g = Math.round(g * 0.25 + 194 * 0.75);
+          b = Math.round(b * 0.25 + 88 * 0.75);
+        } else if (hasUpperDeck(ut)) {
           if (ut === UpperTileType.UPPER_CONTROLLER || ut === UpperTileType.UPPER_VALVE) {
             r = 110;
             g = 242;
@@ -1845,7 +1901,7 @@ export class VoxelEngine {
 
   private getLookAtTile(): { tx: number; tz: number; floor?: 0 | 1 } | null {
     const pl = getPlayerEntity(this.world, this.config);
-    if (!pl) return null;
+    if (!pl || pl.floor >= 2) return null;
     const fx = Math.cos(this.lookYaw);
     const fz = Math.sin(this.lookYaw);
     for (let d = 0.55; d <= 2.25; d += 0.22) {
@@ -2009,7 +2065,9 @@ export class VoxelEngine {
       } else {
         _v3a.set(pl.x, pl.y + 1.54 + bob, pl.z);
       }
-      _v3b.set(_v3a.x + fx * 6, _v3a.y + Math.sin(this.lookPitch) * 6, _v3a.z + fz * 6);
+      const cp = Math.cos(this.lookPitch);
+      const sp = Math.sin(this.lookPitch);
+      _v3b.set(_v3a.x + fx * cp * 6, _v3a.y + sp * 6, _v3a.z + fz * cp * 6);
 
       this.camPosCur.lerp(_v3a, 1 - Math.exp(-24 * dt));
       this.camera.position.set(this.camPosCur.x + shakeX * 0.4, this.camPosCur.y + shakeY * 0.4, this.camPosCur.z);
@@ -2047,7 +2105,7 @@ export class VoxelEngine {
       const tile = this.world.tiles[tz][tx];
       const ut = this.world.upperTiles[tz][tx];
 
-      // Block against tall ground obstacles / walls if ray passes below their top
+      // Block against tall ground obstacles / walls / climbable column shafts if ray passes below their top
       if (isSolidTile(tile) && !isWaterDeep(tile)) {
         const obsTop = getGroundObstacleTop(tile);
         if (cy < obsTop + 0.12) {
@@ -2055,8 +2113,8 @@ export class VoxelEngine {
           break;
         }
       }
-      // Block against Floor 1 upper fixtures or tall towers passing through Floor 1
-      if (cy >= FLOOR_HEIGHT - 0.2 && (isTallThroughUpper(tile) || isUpperSolidFixture(ut))) {
+      // Block against Floor 1 upper fixtures only at Floor 1 elevation band
+      if (cy >= FLOOR_HEIGHT - 0.2 && cy < FLOOR_HEIGHT + 2.2 && isUpperSolidFixture(ut)) {
         actualDist = Math.max(1.1, d - 0.35);
         break;
       }
@@ -2155,7 +2213,18 @@ export class VoxelEngine {
             rig.spinMesh.rotation.x += dt * 14.0;
           } else if (rig.type === TileType.MIXER) {
             rig.spinMesh.rotation.y += dt * 3.8;
+          } else if (rig.type === TileType.ROASTER_TRAY) {
+            rig.spinMesh.rotation.y += dt * 1.65;
           }
+        }
+
+        if (rig.turbineRotor) {
+          rig.turbineRotor.rotation.z = this.simTime * 1.45 + rig.x * 0.7 + rig.z * 0.3;
+        }
+
+        if (rig.flareMesh) {
+          const flick = 0.84 + 0.32 * Math.sin(this.simTime * 13.5 + rig.x * 1.7 + rig.z);
+          rig.flareMesh.scale.set(0.38 + 0.08 * flick, 0.82 * flick + 0.22, 0.38 + 0.08 * flick);
         }
 
         if (rig.windSockMesh) {
@@ -2441,6 +2510,33 @@ export class VoxelEngine {
         vis.rig.bodyRoot.position.y = ent.walkAnim > 0 ? Math.abs(Math.sin(ent.walkAnim * 2.0)) * 0.05 : 0;
       }
 
+      // Tilt Seeker head vertically when looking up/down toward Hiders on another height
+      vis.rig.headGroup.rotation.x = ent.role === 'seeker' ? -ent.lookPitch : 0;
+
+      // Smooth fading white emissive flash on stunned Seeker body (visible to Hiders)
+      if (ent.role === 'seeker') {
+        const stunFrac = ent.stunTimer > 0 ? Math.max(0, Math.min(1, ent.stunTimer / STUN_DURATION)) : 0;
+        if (stunFrac > 0 || vis.rig.bodyRoot.userData.wasStunFlashed) {
+          vis.rig.bodyRoot.userData.wasStunFlashed = stunFrac > 0;
+          vis.rig.bodyRoot.traverse((obj) => {
+            if (!(obj instanceof THREE.Mesh)) return;
+            const mat = obj.material;
+            if (!(mat instanceof THREE.MeshStandardMaterial)) return;
+            if (mat.userData.baseEmissiveHex === undefined) {
+              mat.userData.baseEmissiveHex = mat.emissive.getHex();
+              mat.userData.baseEmissiveIntensity = mat.emissiveIntensity;
+            }
+            if (stunFrac > 0) {
+              mat.emissive.setHex(0xffffff);
+              mat.emissiveIntensity = Math.max(mat.userData.baseEmissiveIntensity as number, stunFrac * 1.15);
+            } else {
+              mat.emissive.setHex(mat.userData.baseEmissiveHex as number);
+              mat.emissiveIntensity = mat.userData.baseEmissiveIntensity as number;
+            }
+          });
+        }
+      }
+
       const hideBody =
         !!ent.hiddenVessel ||
         concealedFromPlayer ||
@@ -2594,33 +2690,52 @@ export class VoxelEngine {
         const locked =
           isSpawnProtected(tx, tz, this.progress.customMap.seekerSpawn, this.progress.customMap.hiderSpawn) &&
           isSolidTile(this.editorBrush);
+        const isTowerBrush =
+          this.editorBrush === TileType.COLUMN_5F || this.editorBrush === TileType.COLUMN_10F;
         const h =
-          this.editorBrush === TileType.COLUMN
-            ? 5.0
-            : this.editorBrush === TileType.ABSORBER || this.editorBrush === TileType.LIGHT_POST
-              ? 4.5
-              : this.editorBrush === TileType.FURNACE
-                ? 4.0
-                : this.editorBrush === TileType.MIXER || this.editorBrush === TileType.WIND_SOCK
-                  ? 3.8
-                  : this.editorBrush === TileType.CRYSTALLIZER || this.editorBrush === TileType.ELECTROLYZER
-                    ? 3.0
-                    : this.editorBrush === TileType.PIPE_BRIDGE
-                      ? 2.9
-                      : this.editorBrush === TileType.STAIR
-                        ? FLOOR_HEIGHT
-                        : this.editorBrush === TileType.PUMP ||
-                            this.editorBrush === TileType.BOLLARD ||
-                            this.editorBrush === TileType.FIRE_HYDRANT ||
-                            this.editorBrush === TileType.FENCE ||
-                            this.editorBrush === TileType.HAY_BALE
-                          ? 0.95
-                          : this.editorBrush === TileType.INSTRUMENT
-                            ? 1.4
-                            : isSolidTile(this.editorBrush) && this.editorBrush !== TileType.POND_DEEP
-                              ? 2.1
-                              : 0.14;
-        this.editorGhost.scale.set(1, h / 1.8, 1);
+          this.editorBrush === TileType.COLUMN_10F
+            ? 10 * FLOOR_HEIGHT
+            : this.editorBrush === TileType.COLUMN_5F
+              ? 5 * FLOOR_HEIGHT
+              : this.editorBrush === TileType.WIND_TURBINE
+                ? 15.5
+                : this.editorBrush === TileType.FLARE_STACK
+                  ? 10.6
+                  : this.editorBrush === TileType.COLUMN
+                    ? 5.0
+                    : this.editorBrush === TileType.ABSORBER || this.editorBrush === TileType.LIGHT_POST
+                      ? 4.5
+                      : this.editorBrush === TileType.FURNACE
+                        ? 4.0
+                        : this.editorBrush === TileType.MIXER || this.editorBrush === TileType.WIND_SOCK
+                          ? 3.8
+                          : this.editorBrush === TileType.CRYSTALLIZER || this.editorBrush === TileType.ELECTROLYZER
+                            ? 3.0
+                            : this.editorBrush === TileType.PIPE_BRIDGE
+                              ? 2.9
+                              : this.editorBrush === TileType.STAIR
+                                ? FLOOR_HEIGHT
+                                : this.editorBrush === TileType.PUMP ||
+                                    this.editorBrush === TileType.BOLLARD ||
+                                    this.editorBrush === TileType.FIRE_HYDRANT ||
+                                    this.editorBrush === TileType.FENCE ||
+                                    this.editorBrush === TileType.HAY_BALE ||
+                                    this.editorBrush === TileType.COFFEE_SACK ||
+                                    this.editorBrush === TileType.ROASTER_TRAY ||
+                                    this.editorBrush === TileType.SOLAR_PANEL ||
+                                    this.editorBrush === TileType.BARREL_PALLET ||
+                                    this.editorBrush === TileType.WELLHEAD_SKID ||
+                                    this.editorBrush === TileType.NOODLE_CRATE ||
+                                    this.editorBrush === TileType.SPICE_HOPPER ||
+                                    this.editorBrush === TileType.MILK_CHURN
+                                  ? 1.05
+                                  : this.editorBrush === TileType.INSTRUMENT
+                                    ? 1.4
+                                    : isSolidTile(this.editorBrush) && this.editorBrush !== TileType.POND_DEEP
+                                      ? 2.1
+                                      : 0.14;
+        const fp = isTowerBrush ? 3.0 : 1.0;
+        this.editorGhost.scale.set(fp, h / 1.8, fp);
         this.editorGhost.position.set(tx + 0.5, h / 2, tz + 0.5);
         (this.editorGhost.material as THREE.MeshStandardMaterial).color.setHex(locked ? 0xff4d4f : 0x39e58c);
       }
@@ -2713,7 +2828,13 @@ export class VoxelEngine {
         ctxAct.type === 'occupied' ||
         (this.config.role === 'seeker' &&
           (seekerStunTimer > 0 || (w.seeker?.knockCooldown || 0) > 0 || (w.graceTimer > 0 && ctxAct.type === 'knock'))),
-      sprintingNow: !!(rawPl && !playerEliminated && seekerStunTimer <= 0 && this.keys.sprint && rawPl.stamina > 3),
+      sprintingNow: !!(
+        rawPl &&
+        !playerEliminated &&
+        !(this.config.role === 'seeker' && (seekerStunTimer > 0 || w.graceTimer > 0)) &&
+        this.keys.sprint &&
+        rawPl.stamina > 3
+      ),
       pulseCd: w.seeker ? w.seeker.pulseCooldown : 0,
       pulseReady: !!(w.seeker && w.seeker.pulseCooldown <= 0 && w.graceTimer <= 0 && seekerStunTimer <= 0),
       knockCd: w.seeker ? w.seeker.knockCooldown : 0,
@@ -2721,7 +2842,7 @@ export class VoxelEngine {
       stunReady,
       stunInRange,
       seekerDist: Number(seekerDist.toFixed(1)),
-      seekerStunTimer: Number(seekerStunTimer.toFixed(1)),
+      seekerStunTimer: Number(seekerStunTimer.toFixed(3)),
       endgameRevealTimer: Number(w.endgameRevealTimer.toFixed(1)),
       hoverTag,
       hoverCoord: this.hoverTile ? `F${this.editorFloor} (${this.hoverTile.tx}, ${this.hoverTile.tz})` : `F${this.editorFloor} --`,
@@ -2920,6 +3041,18 @@ export class VoxelEngine {
       if (isTallThroughUpper(newTile)) {
         this.progress.customMap.upperTiles[tz][tx] = UpperTileType.EMPTY;
       }
+      // For climbable 5F/10F towers, clear surrounding 3x3 upper deck conflicts so switchback stairs stay unobstructed
+      if (newTile === TileType.COLUMN_5F || newTile === TileType.COLUMN_10F) {
+        for (let dz = -1; dz <= 1; dz++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            const nx = tx + dx;
+            const nz = tz + dz;
+            if (nx > 0 && nz > 0 && nx < GRID - 1 && nz < GRID - 1) {
+              this.progress.customMap.upperTiles[nz][nx] = UpperTileType.EMPTY;
+            }
+          }
+        }
+      }
     }
 
     this.world = createWorld('custom', this.progress);
@@ -3039,14 +3172,14 @@ export class VoxelEngine {
           this.lastPointerX = e.clientX;
           this.lastPointerY = e.clientY;
           this.lookYaw += dx * 0.0068;
-          this.lookPitch = Math.max(-0.85, Math.min(0.65, this.lookPitch - dy * 0.0052));
+          this.lookPitch = this.clampLookPitch(this.lookPitch - dy * 0.0052);
         }
         return;
       }
 
       if (this.pointerLocked) {
         this.lookYaw += e.movementX * 0.0028;
-        this.lookPitch = Math.max(-0.85, Math.min(0.65, this.lookPitch - e.movementY * 0.0024));
+        this.lookPitch = this.clampLookPitch(this.lookPitch - e.movementY * 0.0024);
         return;
       }
       if (this.dragLooking) {
@@ -3055,7 +3188,7 @@ export class VoxelEngine {
         this.lastPointerX = e.clientX;
         this.lastPointerY = e.clientY;
         this.lookYaw += dx * 0.0055;
-        this.lookPitch = Math.max(-0.85, Math.min(0.65, this.lookPitch - dy * 0.0045));
+        this.lookPitch = this.clampLookPitch(this.lookPitch - dy * 0.0045);
         return;
       }
       return;

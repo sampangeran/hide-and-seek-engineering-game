@@ -8,6 +8,7 @@ import {
   PathNode,
   ProgressData,
   TileType,
+  TowerDeckCell,
   UpperTileType,
 } from './types';
 
@@ -55,8 +56,27 @@ export function isSolidTile(t: number): boolean {
     t === TileType.HAY_BALE ||
     t === TileType.ELECTROLYZER ||
     t === TileType.FURNACE ||
-    t === TileType.BARN_WALL
+    t === TileType.BARN_WALL ||
+    t === TileType.COFFEE_SACK ||
+    t === TileType.ROASTER_TRAY ||
+    t === TileType.WIND_TURBINE ||
+    t === TileType.SOLAR_PANEL ||
+    t === TileType.COLUMN_5F ||
+    t === TileType.COLUMN_10F ||
+    t === TileType.FLARE_STACK ||
+    t === TileType.BARREL_PALLET ||
+    t === TileType.WELLHEAD_SKID ||
+    t === TileType.NOODLE_CRATE ||
+    t === TileType.SPICE_HOPPER ||
+    t === TileType.MILK_CHURN ||
+    t === TileType.FARM_TRACTOR
   );
+}
+
+export function getTowerMaxFloor(t: number): number {
+  if (t === TileType.COLUMN_5F) return 5;
+  if (t === TileType.COLUMN_10F) return 10;
+  return 0;
 }
 
 // Ground obstacle height for jump-over clearance (0 = walkable or deep water channel leapable while airborne)
@@ -68,16 +88,32 @@ export function getGroundObstacleTop(t: number): number {
       return 0.85;
     case TileType.FIRE_HYDRANT:
       return 0.88;
+    case TileType.MILK_CHURN:
+      return 0.92;
+    case TileType.ROASTER_TRAY:
+      return 0.95;
     case TileType.PUMP:
       return 1.02;
     case TileType.VALVE:
       return 1.04;
     case TileType.HAY_BALE:
       return 1.04;
+    case TileType.COFFEE_SACK:
+      return 1.04;
+    case TileType.BARREL_PALLET:
+      return 1.05;
+    case TileType.NOODLE_CRATE:
+      return 1.08;
     case TileType.INSTRUMENT:
+      return 1.12;
+    case TileType.SPICE_HOPPER:
       return 1.12;
     case TileType.SIGN_HAZARD:
       return 1.15;
+    case TileType.SOLAR_PANEL:
+      return 1.15;
+    case TileType.WELLHEAD_SKID:
+      return 1.18;
     case TileType.POND_DEEP:
       return 0.05; // Leapable while airborne; landing in deep pond pushes back to bank
     default:
@@ -92,6 +128,11 @@ export function isTallOccluding(t: number): boolean {
     t === TileType.BARN_WALL ||
     t === TileType.REACTOR ||
     t === TileType.COLUMN ||
+    t === TileType.COLUMN_5F ||
+    t === TileType.COLUMN_10F ||
+    t === TileType.WIND_TURBINE ||
+    t === TileType.FLARE_STACK ||
+    t === TileType.FARM_TRACTOR ||
     t === TileType.CHILLER ||
     t === TileType.SILO ||
     t === TileType.ABSORBER ||
@@ -109,6 +150,10 @@ export function isTallThroughUpper(t: number): boolean {
   return (
     t === TileType.REACTOR ||
     t === TileType.COLUMN ||
+    t === TileType.COLUMN_5F ||
+    t === TileType.COLUMN_10F ||
+    t === TileType.WIND_TURBINE ||
+    t === TileType.FLARE_STACK ||
     t === TileType.SILO ||
     t === TileType.ABSORBER ||
     t === TileType.MIXER ||
@@ -118,6 +163,128 @@ export function isTallThroughUpper(t: number): boolean {
     t === TileType.LIGHT_POST ||
     t === TileType.WIND_SOCK
   );
+}
+
+export function towerKey(tx: number, tz: number): string {
+  return `${tx},${tz}`;
+}
+
+/**
+ * Generates sparse multi-floor climbable catwalk & 180-degree switchback stair cells around every
+ * COLUMN_5F (floors 1..5) and COLUMN_10F (floors 1..10) tile on the map.
+ * - Even floor L (0,2,4,6,8): stair on North edge (cx, cz-1) ascending East (dir 1) from NW -> NE (floor L+1)
+ * - Odd floor L (1,3,5,7,9): stair on South edge (cx, cz+1) ascending West (dir 3) from SE -> SW (floor L+1)
+ * - Odd floors (1,3,5,7,9) have continuous East balcony (NE, E, SE); Even floors (2,4,6,8) have West balcony (SW, W, NW)
+ * - Top floor (maxFloor) has a full 7-tile U-shaped panoramic observation catwalk ring!
+ */
+export function buildTowerDecks(tiles: number[][]): Map<string, TowerDeckCell[]> {
+  const map = new Map<string, TowerDeckCell[]>();
+  const addCell = (tx: number, tz: number, cell: TowerDeckCell) => {
+    if (tx <= 0 || tz <= 0 || tx >= GRID - 1 || tz >= GRID - 1) return;
+    const k = towerKey(tx, tz);
+    let arr = map.get(k);
+    if (!arr) {
+      arr = [];
+      map.set(k, arr);
+    }
+    if (!arr.some((c) => c.floor === cell.floor && c.kind === cell.kind)) {
+      arr.push(cell);
+    }
+  };
+
+  for (let cz = 2; cz < GRID - 2; cz++) {
+    for (let cx = 2; cx < GRID - 2; cx++) {
+      const maxFloor = getTowerMaxFloor(tiles[cz][cx]);
+      if (maxFloor <= 0) continue;
+
+      // Switchback stairs for each climb step L -> L+1 (0 <= L < maxFloor)
+      for (let L = 0; L < maxFloor; L++) {
+        if (L % 2 === 0) {
+          // North edge stair ascending East (NW -> NE)
+          addCell(cx, cz - 1, { floor: L, kind: 'stair', stairDir: 1, colX: cx, colZ: cz, maxFloor });
+        } else {
+          // South edge stair ascending West (SE -> SW)
+          addCell(cx, cz + 1, { floor: L, kind: 'stair', stairDir: 3, colX: cx, colZ: cz, maxFloor });
+        }
+      }
+
+      // Walkable catwalk decks for each floor 1..maxFloor
+      for (let L = 1; L <= maxFloor; L++) {
+        if (L === maxFloor) {
+          // Top panoramic observation ring (all 7 perimeter tiles except incoming stairwell)
+          const openNorth = L % 2 === 1;
+          const ring: Array<[number, number]> = [
+            [cx - 1, cz - 1],
+            [cx + 1, cz - 1],
+            [cx + 1, cz],
+            [cx + 1, cz + 1],
+            [cx - 1, cz + 1],
+            [cx - 1, cz],
+          ];
+          if (!openNorth) ring.push([cx, cz - 1]);
+          else ring.push([cx, cz + 1]);
+          for (const [rx, rz] of ring) {
+            addCell(rx, rz, { floor: L, kind: 'deck', colX: cx, colZ: cz, maxFloor });
+          }
+        } else if (L % 2 === 1) {
+          // Odd floor landing: East balcony connects incoming NE landing -> E -> SE outgoing South stair
+          addCell(cx + 1, cz - 1, { floor: L, kind: 'deck', colX: cx, colZ: cz, maxFloor });
+          addCell(cx + 1, cz, { floor: L, kind: 'deck', colX: cx, colZ: cz, maxFloor });
+          addCell(cx + 1, cz + 1, { floor: L, kind: 'deck', colX: cx, colZ: cz, maxFloor });
+        } else {
+          // Even floor landing: West balcony connects incoming SW landing -> W -> NW outgoing North stair
+          addCell(cx - 1, cz + 1, { floor: L, kind: 'deck', colX: cx, colZ: cz, maxFloor });
+          addCell(cx - 1, cz, { floor: L, kind: 'deck', colX: cx, colZ: cz, maxFloor });
+          addCell(cx - 1, cz - 1, { floor: L, kind: 'deck', colX: cx, colZ: cz, maxFloor });
+        }
+      }
+    }
+  }
+  return map;
+}
+
+export function getTowerDeckAt(
+  towerDecks: Map<string, TowerDeckCell[]> | undefined,
+  tx: number,
+  tz: number,
+  floor: number,
+): TowerDeckCell | undefined {
+  if (!towerDecks) return undefined;
+  const arr = towerDecks.get(towerKey(tx, tz));
+  if (!arr) return undefined;
+  return arr.find((c) => c.kind === 'deck' && c.floor === floor);
+}
+
+export function getTowerStairAt(
+  towerDecks: Map<string, TowerDeckCell[]> | undefined,
+  tx: number,
+  tz: number,
+  baseFloor: number,
+): TowerDeckCell | undefined {
+  if (!towerDecks) return undefined;
+  const arr = towerDecks.get(towerKey(tx, tz));
+  if (!arr) return undefined;
+  return arr.find((c) => c.kind === 'stair' && c.floor === baseFloor);
+}
+
+export function isFloorWalkableTile(
+  tiles: number[][],
+  upperTiles: number[][],
+  towerDecks: Map<string, TowerDeckCell[]> | undefined,
+  tx: number,
+  tz: number,
+  floor: number,
+): boolean {
+  if (tx <= 0 || tz <= 0 || tx >= GRID - 1 || tz >= GRID - 1) return false;
+  if (floor === 0) {
+    return !isSolidTile(tiles[tz][tx]);
+  }
+  if (floor === 1) {
+    if (isUpperWalkableTile(tiles, upperTiles, tx, tz)) return true;
+  }
+  if (getTowerDeckAt(towerDecks, tx, tz, floor)) return true;
+  if (getTowerStairAt(towerDecks, tx, tz, floor)) return true;
+  return false;
 }
 
 export function hasUpperDeck(ut: number): boolean {
@@ -220,9 +387,9 @@ export function getZoneLabel(
   style: MapStyle,
   x: number,
   z: number,
-  floor: 0 | 1 = 0,
+  floor = 0,
 ): string {
-  const fTag = floor === 1 ? ' · F1 CATWALK' : '';
+  const fTag = floor >= 2 ? ` · F${floor} TOWER` : floor === 1 ? ' · F1 CATWALK' : '';
   if (x <= 19 && z <= 18) return `NW EMERGENCY ASSEMBLY PLAZA${fTag}`;
   if (x >= 45 && z >= 45) return `SE DISPATCH ASSEMBLY YARD${fTag}`;
   if (x >= 19 && x <= 27 && z >= 20 && z <= 28) {
@@ -420,7 +587,21 @@ function makePainter(
     set(padX2 + 1, Math.floor((padZ1 + padZ2) / 2), TileType.FIRE_HYDRANT);
   };
 
-  return { set, rect, setU, rectU, placeStair, stampPond, stampRoadNetwork, stampAssemblyPlaza };
+  // Place a climbable 5-floor or 10-floor distillation column tower with an unobstructed 3x3 base ring
+  const placeTower = (cx: number, cz: number, towerType: TileType.COLUMN_5F | TileType.COLUMN_10F) => {
+    for (let dz = -1; dz <= 1; dz++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        const nx = cx + dx;
+        const nz = cz + dz;
+        if (nx <= 1 || nz <= 1 || nx >= GRID - 2 || nz >= GRID - 2) continue;
+        tiles[nz][nx] = TileType.FLOOR;
+        upperTiles[nz][nx] = UpperTileType.EMPTY;
+      }
+    }
+    tiles[cz][cx] = towerType;
+  };
+
+  return { set, rect, setU, rectU, placeStair, stampPond, stampRoadNetwork, stampAssemblyPlaza, placeTower };
 }
 
 /**
@@ -626,6 +807,14 @@ export function buildChemMap(): MapBlueprint {
     p.set(x, 33, TileType.BOLLARD);
   });
 
+  // Refinery Signature Accessories: Oil Drum Pallets & Wellhead Pressure Manifolds
+  [
+    [10, 21], [14, 30], [26, 41], [29, 49], [38, 52], [46, 38], [52, 44], [55, 39],
+  ].forEach(([bx, bz]) => p.set(bx, bz, TileType.BARREL_PALLET));
+  [
+    [26, 15], [35, 18], [10, 26], [48, 15], [53, 27], [33, 45],
+  ].forEach(([wx, wz]) => p.set(wx, wz, TileType.WELLHEAD_SKID));
+
   return {
     tiles,
     meta,
@@ -829,6 +1018,15 @@ export function buildFoodMap(): MapBlueprint {
     p.set(x, 33, TileType.BOLLARD);
   });
 
+  // Instant Coffee Plant Signature Accessories: Burlap Coffee Bean Sacks & Copper Roaster Cooling Trays
+  [
+    [7, 25], [7, 30], [11, 32], [18, 25], [7, 42], [7, 50], [18, 44],
+    [27, 7], [37, 7], [44, 46], [48, 45], [54, 45],
+  ].forEach(([sx, sz]) => p.set(sx, sz, TileType.COFFEE_SACK));
+  [
+    [30, 14], [34, 14], [30, 18], [34, 18], [10, 20], [22, 16],
+  ].forEach(([rx, rz]) => p.set(rx, rz, TileType.ROASTER_TRAY));
+
   return {
     tiles,
     meta,
@@ -1012,6 +1210,16 @@ export function buildAmmoniaMap(): MapBlueprint {
     p.set(x, 33, TileType.BOLLARD);
   });
 
+  // Green Ammonia Signature Accessories: Towering Spinning Wind Turbines & Ground-Mounted Solar Panel Arrays
+  [
+    [7, 15], [56, 7], [56, 48], [21, 56], [39, 56],
+  ].forEach(([tx, tz]) => p.set(tx, tz, TileType.WIND_TURBINE));
+  [
+    [7, 29], [9, 29], [11, 29], [15, 29],
+    [44, 35], [47, 35], [50, 35], [53, 35], [56, 35],
+    [27, 20], [35, 20],
+  ].forEach(([sx, sz]) => p.set(sx, sz, TileType.SOLAR_PANEL));
+
   return {
     tiles,
     meta,
@@ -1192,6 +1400,14 @@ export function buildPetrochemMap(): MapBlueprint {
     p.set(x, 29, TileType.BOLLARD);
     p.set(x, 33, TileType.BOLLARD);
   });
+
+  // Petrochemical Signature Landmarks: Climbable 5-Floor & 10-Floor Distillation Columns + Safety Flare Stacks
+  p.placeTower(10, 29, TileType.COLUMN_5F);  // West North 5-Floor Climbable Column (13.0m top deck)
+  p.placeTower(10, 52, TileType.COLUMN_5F);  // West South 5-Floor Climbable Column (13.0m top deck)
+  p.placeTower(51, 24, TileType.COLUMN_10F); // East Mega 10-Floor Climbable Column (26.0m top observation deck!)
+  [
+    [43, 7], [57, 15], [26, 7], [39, 17], [18, 36],
+  ].forEach(([fx, fz]) => p.set(fx, fz, TileType.FLARE_STACK));
 
   return {
     tiles,
@@ -1387,6 +1603,15 @@ export function buildNoodleMap(): MapBlueprint {
     p.set(x, 29, TileType.BOLLARD);
     p.set(x, 33, TileType.BOLLARD);
   });
+
+  // Instant Noodle Factory Signature Accessories: Ramen Carton Pallet Stacks & Golden Spice Seasoning Hoppers
+  [
+    [44, 35], [47, 35], [53, 35], [56, 35],
+    [44, 43], [56, 43], [28, 56], [31, 56], [40, 56],
+  ].forEach(([nx, nz]) => p.set(nx, nz, TileType.NOODLE_CRATE));
+  [
+    [10, 22], [14, 22], [30, 14], [34, 14], [48, 14], [52, 26], [30, 44],
+  ].forEach(([sx, sz]) => p.set(sx, sz, TileType.SPICE_HOPPER));
 
   return {
     tiles,
@@ -1587,6 +1812,14 @@ export function buildDairyMap(): MapBlueprint {
     p.set(x, 29, TileType.BOLLARD);
     p.set(x, 33, TileType.BOLLARD);
   });
+
+  // Dairy Factory & Farm Signature Accessories: Stainless Milk Churns & Red Utility Farm Tractors
+  [
+    [15, 22], [15, 26], [11, 29], [27, 11], [31, 18], [44, 15], [44, 21], [34, 37],
+  ].forEach(([mx, mz]) => p.set(mx, mz, TileType.MILK_CHURN));
+  [
+    [16, 29], [21, 36], [25, 48], [9, 53],
+  ].forEach(([tx, tz]) => p.set(tx, tz, TileType.FARM_TRACTOR));
 
   return {
     tiles,
@@ -1862,41 +2095,45 @@ export function validateMapConnectivity(
   return false;
 }
 
-// Fast binary-heap 3D-aware (x, z, floor) A* pathfinder tuned for 64x64 two-floor maps
+// Fast binary-heap 3D-aware (x, z, floor) A* pathfinder supporting Ground (0), F1 Catwalk (1), and Climbable 5F/10F Towers (2..10)
 export function findPathAStar(
   tiles: number[][],
   meta: number[][],
   upperTiles: number[][],
   sx: number,
   sz: number,
-  sFloor: 0 | 1,
+  sFloor: number,
   gx: number,
   gz: number,
-  gFloor: 0 | 1 = 0,
+  gFloor = 0,
   maxExpanded = 1400,
+  towerDecks?: Map<string, TowerDeckCell[]>,
 ): PathNode[] {
+  const MAX_FLOORS = 11; // Floors 0..10
   const startX = Math.max(1, Math.min(GRID - 2, Math.floor(sx)));
   const startZ = Math.max(1, Math.min(GRID - 2, Math.floor(sz)));
   const goalX = Math.max(1, Math.min(GRID - 2, Math.floor(gx)));
   const goalZ = Math.max(1, Math.min(GRID - 2, Math.floor(gz)));
+  const sf = Math.max(0, Math.min(MAX_FLOORS - 1, Math.round(sFloor)));
+  const gf = Math.max(0, Math.min(MAX_FLOORS - 1, Math.round(gFloor)));
 
-  if (startX === goalX && startZ === goalZ && sFloor === gFloor) return [];
-  if (gFloor === 0 && isSolidTile(tiles[goalZ][goalX])) return [];
-  if (gFloor === 1 && !isUpperWalkableTile(tiles, upperTiles, goalX, goalZ)) return [];
+  if (startX === goalX && startZ === goalZ && sf === gf) return [];
+  if (!isFloorWalkableTile(tiles, upperTiles, towerDecks, goalX, goalZ, gf)) return [];
 
   const LAYER = GRID * GRID;
+  const TOTAL = LAYER * MAX_FLOORS;
   const keyOf = (x: number, z: number, f: number) => f * LAYER + z * GRID + x;
-  const startK = keyOf(startX, startZ, sFloor);
-  const goalK = keyOf(goalX, goalZ, gFloor);
+  const startK = keyOf(startX, startZ, sf);
+  const goalK = keyOf(goalX, goalZ, gf);
 
-  const gScore = new Float32Array(LAYER * 2);
+  const gScore = new Float32Array(TOTAL);
   gScore.fill(1e9);
-  const parent = new Int32Array(LAYER * 2);
+  const parent = new Int32Array(TOTAL);
   parent.fill(-1);
-  const closed = new Uint8Array(LAYER * 2);
+  const closed = new Uint8Array(TOTAL);
 
   const heapKeys: number[] = [startK];
-  const heapF: number[] = [Math.abs(goalX - startX) + Math.abs(goalZ - startZ) + (sFloor !== gFloor ? 2 : 0)];
+  const heapF: number[] = [Math.abs(goalX - startX) + Math.abs(goalZ - startZ) + Math.abs(sf - gf) * 2.5];
   gScore[startK] = 0;
 
   const pushHeap = (k: number, f: number) => {
@@ -1939,17 +2176,18 @@ export function findPathAStar(
   };
 
   let bestK = startK;
-  let bestH = Math.abs(goalX - startX) + Math.abs(goalZ - startZ) + (sFloor !== gFloor ? 3 : 0);
+  let bestH = Math.abs(goalX - startX) + Math.abs(goalZ - startZ) + Math.abs(sf - gf) * 3.0;
   let expanded = 0;
 
   const tryRelax = (fromK: number, nx: number, nz: number, nf: number, stepCost: number) => {
+    if (nf < 0 || nf >= MAX_FLOORS) return;
     const nk = keyOf(nx, nz, nf);
     if (closed[nk]) return;
     const ng = gScore[fromK] + stepCost;
     if (ng < gScore[nk]) {
       gScore[nk] = ng;
       parent[nk] = fromK;
-      const h = Math.abs(goalX - nx) + Math.abs(goalZ - nz) + (nf !== gFloor ? 2.5 : 0);
+      const h = Math.abs(goalX - nx) + Math.abs(goalZ - nz) + Math.abs(nf - gf) * 2.5;
       if (h < bestH) {
         bestH = h;
         bestK = nk;
@@ -1969,44 +2207,88 @@ export function findPathAStar(
       break;
     }
 
-    const cf = cur >= LAYER ? 1 : 0;
+    const cf = Math.floor(cur / LAYER);
     const rem = cur - cf * LAYER;
     const cx = rem % GRID;
     const cz = (rem - cx) / GRID;
 
-    if (cf === 0) {
-      for (let i = 0; i < 4; i++) {
-        const nx = cx + DIRS[i].dx;
-        const nz = cz + DIRS[i].dz;
-        if (nx < 1 || nz < 1 || nx >= GRID - 1 || nz >= GRID - 1) continue;
+    // 1. Horizontal neighbors on same floor `cf`
+    for (let i = 0; i < 4; i++) {
+      const nx = cx + DIRS[i].dx;
+      const nz = cz + DIRS[i].dz;
+      if (nx < 1 || nz < 1 || nx >= GRID - 1 || nz >= GRID - 1) continue;
+
+      if (cf === 0) {
+        const curGStair = getTowerStairAt(towerDecks, cx, cz, 0);
+        if (curGStair && curGStair.stairDir !== undefined) {
+          const csd = DIRS[curGStair.stairDir & 3];
+          if (nx !== cx - csd.dx || nz !== cz - csd.dz) continue;
+        }
         const nt = tiles[nz][nx];
-        if (isSolidTile(nt)) continue;
-        const cost = nt === TileType.POND_SHALLOW ? 1.75 : 1.0;
-        tryRelax(cur, nx, nz, 0, cost);
-      }
-      if (tiles[cz][cx] === TileType.STAIR) {
-        const d = DIRS[meta[cz][cx] & 3];
-        const tx = cx + d.dx;
-        const tz = cz + d.dz;
-        if (isUpperWalkableTile(tiles, upperTiles, tx, tz)) {
-          tryRelax(cur, tx, tz, 1, 1.35);
+        if (!isSolidTile(nt)) {
+          // Ground-level tower staircase (L=0): only step onto it from its foot tile so physics climbs smoothly
+          const gStair = getTowerStairAt(towerDecks, nx, nz, 0);
+          if (gStair && gStair.stairDir !== undefined) {
+            const sd = DIRS[gStair.stairDir & 3];
+            if (cx !== nx - sd.dx || cz !== nz - sd.dz) continue;
+          }
+          const cost = nt === TileType.POND_SHALLOW ? 1.75 : 1.0;
+          tryRelax(cur, nx, nz, 0, cost);
+        }
+      } else {
+        if (isFloorWalkableTile(tiles, upperTiles, towerDecks, nx, nz, cf)) {
+          tryRelax(cur, nx, nz, cf, 1.0);
         }
       }
-    } else {
+    }
+
+    // 2. Ground <-> F1 standard map staircase transitions
+    if (cf === 0 && tiles[cz][cx] === TileType.STAIR) {
+      const d = DIRS[meta[cz][cx] & 3];
+      const tx = cx + d.dx;
+      const tz = cz + d.dz;
+      if (isFloorWalkableTile(tiles, upperTiles, towerDecks, tx, tz, 1)) {
+        tryRelax(cur, tx, tz, 1, 1.35);
+      }
+    }
+    if (cf === 1) {
       const utHere = upperTiles[cz][cx];
       for (let i = 0; i < 4; i++) {
         const nx = cx + DIRS[i].dx;
         const nz = cz + DIRS[i].dz;
         if (nx < 1 || nz < 1 || nx >= GRID - 1 || nz >= GRID - 1) continue;
-        if (isUpperWalkableTile(tiles, upperTiles, nx, nz)) {
-          tryRelax(cur, nx, nz, 1, 1.0);
-        } else if (tiles[nz][nx] === TileType.STAIR) {
+        if (tiles[nz][nx] === TileType.STAIR) {
           const sd = DIRS[meta[nz][nx] & 3];
           if (nx + sd.dx === cx && nz + sd.dz === cz) {
             tryRelax(cur, nx, nz, 0, 1.35);
           }
         } else if (utHere === UpperTileType.PLATFORM_OPEN && !isSolidTile(tiles[nz][nx])) {
           tryRelax(cur, nx, nz, 0, 1.65);
+        }
+      }
+    }
+
+    // 3. Multi-floor climbable tower stairs (cf -> cf + 1 and cf -> cf - 1)
+    const upTowerStair = getTowerStairAt(towerDecks, cx, cz, cf);
+    if (upTowerStair && upTowerStair.stairDir !== undefined) {
+      const sd = DIRS[upTowerStair.stairDir & 3];
+      const tx = cx + sd.dx;
+      const tz = cz + sd.dz;
+      if (isFloorWalkableTile(tiles, upperTiles, towerDecks, tx, tz, cf + 1)) {
+        tryRelax(cur, tx, tz, cf + 1, 1.35);
+      }
+    }
+    if (cf >= 1 && towerDecks) {
+      for (let i = 0; i < 4; i++) {
+        const nx = cx + DIRS[i].dx;
+        const nz = cz + DIRS[i].dz;
+        if (nx < 1 || nz < 1 || nx >= GRID - 1 || nz >= GRID - 1) continue;
+        const downStair = getTowerStairAt(towerDecks, nx, nz, cf - 1);
+        if (downStair && downStair.stairDir !== undefined) {
+          const sd = DIRS[downStair.stairDir & 3];
+          if (nx + sd.dx === cx && nz + sd.dz === cz) {
+            tryRelax(cur, nx, nz, cf - 1, 1.35);
+          }
         }
       }
     }
@@ -2017,7 +2299,7 @@ export function findPathAStar(
   const out: PathNode[] = [];
   let k = targetK;
   while (k !== -1 && k !== startK) {
-    const f = (k >= LAYER ? 1 : 0) as 0 | 1;
+    const f = Math.floor(k / LAYER);
     const rem = k - f * LAYER;
     const x = rem % GRID;
     const z = (rem - x) / GRID;

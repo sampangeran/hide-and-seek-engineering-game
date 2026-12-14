@@ -6,15 +6,20 @@ import {
   buildFoodMap,
   buildNoodleMap,
   buildPetrochemMap,
+  buildTowerDecks,
   cloneMapData,
   findPathAStar,
   getColdVesselLimits,
   getGroundObstacleTop,
   getStairHeightAt,
+  getTowerDeckAt,
+  getTowerMaxFloor,
+  getTowerStairAt,
   getVesselDisplayName,
   hasUpperDeck,
   isAcousticHumTile,
   isColdVessel,
+  isFloorWalkableTile,
   isHidingVessel,
   isSolidTile,
   isStairTile,
@@ -25,6 +30,7 @@ import {
   isWaterDeep,
   isWaterShallow,
   nearestAdjacentWalkable,
+  towerKey,
 } from './maps';
 import {
   ControllerState,
@@ -42,6 +48,7 @@ import {
   PaletteSpec,
   PathNode,
   ProgressData,
+  SAME_HEIGHT_TOLERANCE,
   SHIFT_DURATION,
   ShiftConfig,
   SPOT_LOCK_DURATION,
@@ -50,6 +57,7 @@ import {
   STUN_RANGE,
   THERMAL_PULSE_RADIUS,
   TileType,
+  TowerDeckCell,
   UpperTileType,
   ValveState,
   VesselState,
@@ -96,6 +104,8 @@ export function createWorld(mapId: MapId, progress: ProgressData): WorldState {
   const upperTiles = bp.upperTiles.map((r) => r.slice());
   const upperMeta = bp.upperMeta.map((r) => r.slice());
 
+  const towerDecks = buildTowerDecks(tiles);
+  const sectorVisitTime = new Array(64).fill(-999);
   const vents = [];
   const valves: ValveState[] = [];
   const controllers: ControllerState[] = [];
@@ -128,8 +138,20 @@ export function createWorld(mapId: MapId, progress: ProgressData): WorldState {
           reactors.push(v);
           heatSources.push({ x, z });
         }
-      } else if (t === TileType.FURNACE) {
+      } else if (t === TileType.FURNACE || t === TileType.FLARE_STACK || t === TileType.ROASTER_TRAY) {
         heatSources.push({ x, z });
+      }
+
+      const towerMaxF = getTowerMaxFloor(t);
+      if (towerMaxF > 0 && x >= 2 && z >= 2 && x <= GRID - 3 && z <= GRID - 3) {
+        // Add mid-height and top panoramic observation deck waypoints for climbable 5F / 10F columns
+        const midF = towerMaxF >= 10 ? 5 : 3;
+        waypoints.push({ x: x + 1.5, z: z + 0.5, floor: midF });
+        waypoints.push({ x: x + 1.5, z: z + 0.5, floor: towerMaxF });
+        if (towerMaxF >= 10) {
+          waypoints.push({ x: x - 0.5, z: z + 0.5, floor: 2 });
+          waypoints.push({ x: x - 0.5, z: z + 0.5, floor: 8 });
+        }
       }
 
       if (ut === UpperTileType.UPPER_VALVE) {
@@ -169,6 +191,8 @@ export function createWorld(mapId: MapId, progress: ProgressData): WorldState {
     meta,
     upperTiles,
     upperMeta,
+    towerDecks,
+    sectorVisitTime,
     seekerSpawn: { ...bp.seekerSpawn },
     hiderSpawn: { ...bp.hiderSpawn },
     vents,
@@ -245,6 +269,7 @@ function makeEntity(opts: {
     fallStartY: 0,
     inWater: false,
     facing: opts.facing,
+    lookPitch: 0,
     stamina: 100,
     stamDelay: 0,
     sprinting: false,
@@ -274,6 +299,12 @@ function makeEntity(opts: {
     investigateTimer: 0,
     knockQueue: [],
     aiTargetHider: null,
+    lastTargetX: opts.x,
+    lastTargetZ: opts.z,
+    lastTargetVx: 0,
+    lastTargetVz: 0,
+    aiScanTimer: 0,
+    checkedVesselTimes: {},
   };
 }
 
@@ -343,8 +374,11 @@ export function spawnShiftEntities(w: WorldState, config: ShiftConfig, progress:
     );
   }
 
-  // Opening scatter routes fanning into distinct surrounding 64x64 districts
-  const scatterTargets: Array<{ x: number; z: number; floor: 0 | 1 }> = [
+  // Opening scatter routes fanning into distinct surrounding 64x64 districts (including elevated catwalks/towers!)
+  const elevatedWps = w.waypoints.filter(
+    (wp) => wp.floor >= 1 && Math.hypot(wp.x - w.seekerSpawn.x, wp.z - w.seekerSpawn.z) > 16,
+  );
+  const scatterTargets: Array<{ x: number; z: number; floor: number }> = [
     { x: hs.x + 12, z: hs.z - 14, floor: 0 }, // East Distillation / Crystallizer Hall
     { x: hs.x - 14, z: hs.z + 12, floor: 0 }, // South-West Pond / Drum / Conveyor Bay
     { x: hs.x + 11, z: hs.z + 12, floor: 0 }, // South-East Assembly / Dispatch
@@ -353,11 +387,31 @@ export function spawnShiftEntities(w: WorldState, config: ShiftConfig, progress:
   ];
   w.hiders.forEach((h, idx) => {
     if (h.isPlayer) return;
+    // Send 1-2 AI Hiders straight up elevated catwalks or climbable 5F/10F towers during the 10s Grace Period!
+    if (elevatedWps.length > 0 && idx % 3 === 1) {
+      const ewp = elevatedWps[idx % elevatedWps.length];
+      h.path = findPathAStar(
+        w.tiles,
+        w.meta,
+        w.upperTiles,
+        h.x,
+        h.z,
+        0,
+        ewp.x,
+        ewp.z,
+        ewp.floor,
+        2400,
+        w.towerDecks,
+      );
+      h.sprintPath = true;
+      h.aiTimer = 3.2 + idx * 0.35;
+      return;
+    }
     const raw = scatterTargets[idx % scatterTargets.length];
     const safe = findNearestWalkable(w.tiles, raw.x, raw.z);
-    h.path = findPathAStar(w.tiles, w.meta, w.upperTiles, h.x, h.z, 0, safe.x, safe.z, 0, 1200);
+    h.path = findPathAStar(w.tiles, w.meta, w.upperTiles, h.x, h.z, 0, safe.x, safe.z, 0, 1400, w.towerDecks);
     h.sprintPath = true;
-    h.aiTimer = 2.2 + idx * 0.4;
+    h.aiTimer = 2.4 + idx * 0.35;
   });
 
   w.fovPoly = computeFovPolygon(w, config);
@@ -474,8 +528,12 @@ export function isTileMisted(w: WorldState, tx: number, tz: number): boolean {
   return false;
 }
 
-export function isTileLOSBlocked(w: WorldState, tx: number, tz: number, floor: 0 | 1 = 0): boolean {
+export function isTileLOSBlocked(w: WorldState, tx: number, tz: number, floor = 0): boolean {
   if (tx < 0 || tz < 0 || tx >= GRID || tz >= GRID) return true;
+  if (floor >= 2) {
+    const t = w.tiles[tz][tx];
+    return isTallThroughUpper(t) && getGroundObstacleTop(t) > floor * FLOOR_HEIGHT + 0.5;
+  }
   if (floor === 1) {
     // From Floor 1 Catwalks, only tall towers rising above 2.6m or upper fixtures block LOS!
     if (isTallThroughUpper(w.tiles[tz][tx]) || isUpperSolidFixture(w.upperTiles[tz][tx])) return true;
@@ -502,7 +560,7 @@ export function hasClearLOS(
   x2: number,
   z2: number,
   ignoreEndpointTile = false,
-  floor: 0 | 1 = 0,
+  floor = 0,
 ): boolean {
   const dist = Math.hypot(x2 - x1, z2 - z1);
   const steps = Math.max(4, Math.ceil(dist * 6));
@@ -523,6 +581,75 @@ export function hasClearLOS(
   return true;
 }
 
+export function hasClear3DLOS(
+  w: WorldState,
+  x1: number,
+  y1: number,
+  z1: number,
+  x2: number,
+  y2: number,
+  z2: number,
+  ignoreEndpointTile = false,
+): boolean {
+  const dist3D = Math.hypot(x2 - x1, y2 - y1, z2 - z1);
+  if (dist3D < 0.25) return true;
+  const steps = Math.max(6, Math.ceil(dist3D * 6));
+  const startTx = Math.floor(x1);
+  const startTz = Math.floor(z1);
+  const endTx = Math.floor(x2);
+  const endTz = Math.floor(z2);
+
+  for (let i = 1; i < steps; i++) {
+    const f = i / steps;
+    const rx = x1 + (x2 - x1) * f;
+    const ry = y1 + (y2 - y1) * f;
+    const rz = z1 + (z2 - z1) * f;
+    const tx = Math.floor(rx);
+    const tz = Math.floor(rz);
+    if (tx < 0 || tz < 0 || tx >= GRID || tz >= GRID) return false;
+
+    const ut = w.upperTiles[tz][tx];
+    // Solid Floor 1 steel catwalk deck slab blocks vertical rays passing through y ≈ FLOOR_HEIGHT
+    if (hasUpperDeck(ut) && ry >= FLOOR_HEIGHT - 0.32 && ry <= FLOOR_HEIGHT + 0.12) {
+      if (Math.abs(y1 - FLOOR_HEIGHT) > 0.35 || !(tx === startTx && tz === startTz)) {
+        return false;
+      }
+    }
+
+    // Solid multi-floor 5F/10F tower catwalk slabs block vertical rays passing through deck floors
+    const tCells = w.towerDecks.get(towerKey(tx, tz));
+    if (tCells) {
+      for (const cell of tCells) {
+        if (cell.kind === 'deck') {
+          const deckY = cell.floor * FLOOR_HEIGHT;
+          if (ry >= deckY - 0.32 && ry <= deckY + 0.12) {
+            if (Math.abs(y1 - deckY) > 0.35 || !(tx === startTx && tz === startTz)) {
+              return false;
+            }
+          }
+        }
+      }
+    }
+
+    if (tx === startTx && tz === startTz) continue;
+    if (ignoreEndpointTile && tx === endTx && tz === endTz) continue;
+
+    const t = w.tiles[tz][tx];
+    if (ry < FLOOR_HEIGHT - 0.08) {
+      if (isTallOccluding(t)) return false;
+      if (ry < 1.85 && isTileMisted(w, tx, tz)) return false;
+      if (!(tx === endTx && tz === endTz) && isSolidTile(t) && !isWaterDeep(t)) {
+        const obsTop = getGroundObstacleTop(t);
+        if (obsTop > 0.2 && ry < obsTop - 0.08) return false;
+      }
+    } else {
+      if (ry < FLOOR_HEIGHT + 2.1 && isUpperSolidFixture(ut)) return false;
+      if (isTallThroughUpper(t) && getGroundObstacleTop(t) > ry + 0.08) return false;
+    }
+  }
+  return true;
+}
+
 export interface SeekerCameraSight {
   horizHalfFov: number;
   vertHalfFov: number;
@@ -535,6 +662,7 @@ export interface SeekerSightMetrics {
   dist: number;
   absAngle: number;
   fillRate: number;
+  targetPitch: number;
 }
 
 export function computeSeekerSightMetrics(
@@ -547,35 +675,28 @@ export function computeSeekerSightMetrics(
   camSight?: SeekerCameraSight,
 ): SeekerSightMetrics {
   const s = w.seeker;
-  if (!s || s.stunTimer > 0) return { visible: false, dist: Infinity, absAngle: Math.PI, fillRate: 0 };
+  if (!s || s.stunTimer > 0) return { visible: false, dist: Infinity, absAngle: Math.PI, fillRate: 0, targetPitch: 0 };
 
   const diff = DIFFS[config.diff];
   const isPlayerSeeker = config.role === 'seeker' && s.isPlayer;
   const maxRange = isPlayerSeeker ? camSight?.maxRange ?? 48.0 : diff.fovRange;
   const maxHalfAngle = isPlayerSeeker ? camSight?.horizHalfFov ?? (54 * Math.PI) / 180 : diff.fovHalfAngle;
   const vertHalfFov = isPlayerSeeker ? camSight?.vertHalfFov ?? (38 * Math.PI) / 180 : (45 * Math.PI) / 180;
-  const camPitch = isPlayerSeeker ? camSight?.pitch ?? 0 : 0;
+  const camPitch = isPlayerSeeker ? camSight?.pitch ?? 0 : s.lookPitch;
 
   const dx = px - s.x;
   const dz = pz - s.z;
   const dist = Math.hypot(dx, dz);
-  if (dist > maxRange) return { visible: false, dist, absAngle: Math.PI, fillRate: 0 };
+  if (dist > maxRange) return { visible: false, dist, absAngle: Math.PI, fillRate: 0, targetPitch: 0 };
 
-  if (!isPlayerSeeker && py !== undefined && Math.abs(py - s.y) > 2.2) {
-    // Different floor: catwalk floor slab blocks straight vertical view when very close underneath
-    if (dist < 2.4) return { visible: false, dist, absAngle: Math.PI, fillRate: 0 };
-  }
-
-  // Vertical camera frustum check for Player Seeker (passes if any part of Hider body is in camera frame)
-  if (isPlayerSeeker && dist > 1.15) {
-    const eyeY = s.y + 1.54;
-    const targetBaseY = py ?? 0;
-    const pMin = Math.atan2(targetBaseY + 0.2 - eyeY, Math.max(0.25, dist));
-    const pMax = Math.atan2(targetBaseY + 1.72 - eyeY, Math.max(0.25, dist));
-    if (pMax < camPitch - vertHalfFov - 0.1 || pMin > camPitch + vertHalfFov + 0.1) {
-      return { visible: false, dist, absAngle: Math.PI, fillRate: 0 };
-    }
-  }
+  const eyeY = s.y + 1.54;
+  const targetBaseY = py ?? 0;
+  const dy = targetBaseY - s.y;
+  const isDifferentHeight = Math.abs(dy) > SAME_HEIGHT_TOLERANCE;
+  const horizSafe = Math.max(0.25, dist);
+  const pMin = Math.atan2(targetBaseY + 0.18 - eyeY, horizSafe);
+  const pCenter = Math.atan2(targetBaseY + 0.98 - eyeY, horizSafe);
+  const pMax = Math.atan2(targetBaseY + 1.72 - eyeY, horizSafe);
 
   let absAngle = 0;
   if (dist >= 0.35) {
@@ -586,14 +707,58 @@ export function computeSeekerSightMetrics(
     absAngle = Math.abs(dAng);
     const angleMargin = isPlayerSeeker ? 0.06 : 0;
     if (absAngle > maxHalfAngle + angleMargin) {
-      return { visible: false, dist, absAngle, fillRate: 0 };
+      return { visible: false, dist, absAngle, fillRate: 0, targetPitch: pCenter };
     }
   }
 
-  if (dist >= 0.35) {
-    const checkFloor: 0 | 1 = s.floor === 1 || (py !== undefined && py >= FLOOR_HEIGHT * 0.65) ? 1 : 0;
-    if (!hasClearLOS(w, s.x, s.z, px, pz, ignoreEndTile, checkFloor)) {
-      return { visible: false, dist, absAngle, fillRate: 0 };
+  if (isDifferentHeight) {
+    // Different height (catwalk, stairs, jump, or standing atop props):
+    // Seeker CANNOT trigger passive horizontal Alert — must look straight up/down at the Hider with clear 3D sight!
+    if (isPlayerSeeker) {
+      // Tight direct crosshair alignment horizontally onto the Hider's body
+      const directHorizHalf = Math.min(maxHalfAngle, Math.max(0.16, Math.atan2(0.58, Math.max(0.45, dist))));
+      if (dist >= 0.35 && absAngle > directHorizHalf) {
+        return { visible: false, dist, absAngle, fillRate: 0, targetPitch: pCenter };
+      }
+      // Direct vertical pitch alignment onto the Hider's body (must actively look up/down when above/below eye line)
+      const lowerBound =
+        dy > SAME_HEIGHT_TOLERANCE && pCenter > 0.06 ? Math.max(0.05, pMin - 0.08) : pMin - 0.1;
+      const upperBound =
+        dy < -SAME_HEIGHT_TOLERANCE && pCenter < -0.06 ? Math.min(-0.05, pMax + 0.08) : pMax + 0.1;
+      if (camPitch < lowerBound || camPitch > upperBound) {
+        return { visible: false, dist, absAngle, fillRate: 0, targetPitch: pCenter };
+      }
+    } else {
+      // AI Seeker: looks up or down at clear forward-vertical angles when Hider is exposed on another height
+      if (dist >= 0.35 && absAngle > diff.fovHalfAngle * 0.8) {
+        return { visible: false, dist, absAngle, fillRate: 0, targetPitch: pCenter };
+      }
+      if (Math.abs(pCenter) > 1.08) {
+        return { visible: false, dist, absAngle, fillRate: 0, targetPitch: pCenter };
+      }
+      if (Math.abs(dy) > 1.8 && dist < 1.15) {
+        return { visible: false, dist, absAngle, fillRate: 0, targetPitch: pCenter };
+      }
+    }
+
+    // Full 3D ray check (blocks sight through Floor 1 / Tower catwalk slabs, walls, tall units, and mist)
+    const clearChest = hasClear3DLOS(w, s.x, eyeY, s.z, px, targetBaseY + 1.05, pz, ignoreEndTile);
+    const clearHead = clearChest || hasClear3DLOS(w, s.x, eyeY, s.z, px, targetBaseY + 1.58, pz, ignoreEndTile);
+    if (!clearHead) {
+      return { visible: false, dist, absAngle, fillRate: 0, targetPitch: pCenter };
+    }
+  } else {
+    // Same height band (<= 0.55m vertical delta): standard camera frustum + 2D floor LOS
+    if (isPlayerSeeker && dist > 0.8) {
+      if (pMax < camPitch - vertHalfFov - 0.1 || pMin > camPitch + vertHalfFov + 0.1) {
+        return { visible: false, dist, absAngle, fillRate: 0, targetPitch: pCenter };
+      }
+    }
+    if (dist >= 0.35) {
+      const checkFloor = Math.max(0, Math.round(Math.max(s.y, targetBaseY) / FLOOR_HEIGHT));
+      if (!hasClearLOS(w, s.x, s.z, px, pz, ignoreEndTile, checkFloor)) {
+        return { visible: false, dist, absAngle, fillRate: 0, targetPitch: pCenter };
+      }
     }
   }
 
@@ -607,7 +772,7 @@ export function computeSeekerSightMetrics(
   const aimFactor = 0.72 + 0.58 * aimCloseness;
   const fillRate = Math.max(0.35, Math.min(1.5, distFactor * aimFactor));
 
-  return { visible: true, dist, absAngle, fillRate };
+  return { visible: true, dist, absAngle, fillRate, targetPitch: pCenter };
 }
 
 export function isPointInSeekerFOV(
@@ -711,7 +876,7 @@ export function emitNoiseRipple(
   if (alertSeeker && w.seeker && !w.seeker.isPlayer && w.graceTimer <= 0) {
     const dist = Math.hypot(w.seeker.x - x, w.seeker.z - z);
     if (dist <= radius + 9.0) {
-      w.seeker.investigatePos = { x, z, floor: y >= FLOOR_HEIGHT * 0.5 ? 1 : 0 };
+      w.seeker.investigatePos = { x, z, floor: Math.max(0, Math.round(y / FLOOR_HEIGHT)) };
       w.seeker.investigateTimer = 5.5;
       if (w.seeker.aiState !== 'PURSUE' && w.seeker.aiState !== 'KNOCK_TARGET') {
         w.seeker.aiState = 'INVESTIGATE';
@@ -722,6 +887,29 @@ export function emitNoiseRipple(
   }
 }
 
+function findActiveTowerStair(
+  w: WorldState,
+  tx: number,
+  tz: number,
+  wx: number,
+  wz: number,
+  curY: number,
+): { cell: TowerDeckCell; stairY: number } | null {
+  const cells = w.towerDecks.get(towerKey(tx, tz));
+  if (!cells) return null;
+  let best: { cell: TowerDeckCell; stairY: number } | null = null;
+  for (const cell of cells) {
+    if (cell.kind !== 'stair' || cell.stairDir === undefined) continue;
+    const sy = cell.floor * FLOOR_HEIGHT + getStairHeightAt(tx, tz, wx, wz, cell.stairDir);
+    if (sy <= curY + 0.95 && curY <= (cell.floor + 1) * FLOOR_HEIGHT + 0.55) {
+      if (!best || sy > best.stairY) {
+        best = { cell, stairY: sy };
+      }
+    }
+  }
+  return best;
+}
+
 // Compute vertical support surface height under (wx, wz) given current elevation curY
 export function getSupportHeightAt(w: WorldState, wx: number, wz: number, curY: number): number {
   const tx = Math.max(0, Math.min(GRID - 1, Math.floor(wx)));
@@ -729,21 +917,39 @@ export function getSupportHeightAt(w: WorldState, wx: number, wz: number, curY: 
   const gt = w.tiles[tz][tx];
   const ut = w.upperTiles[tz][tx];
 
+  let bestY = isWaterShallow(gt) ? -0.06 : 0;
+
   if (isStairTile(gt)) {
-    return getStairHeightAt(tx, tz, wx, wz, w.meta[tz][tx]);
+    bestY = Math.max(bestY, getStairHeightAt(tx, tz, wx, wz, w.meta[tz][tx]));
   }
   if (curY >= FLOOR_HEIGHT - 0.55 && hasUpperDeck(ut) && !isTallThroughUpper(gt)) {
-    return FLOOR_HEIGHT;
+    bestY = Math.max(bestY, FLOOR_HEIGHT);
   }
-  // Allow standing briefly atop jumpable low props (pumps, bollards, valves, hydrants, instruments)
+
+  // Climbable 5F / 10F distillation column decks & switchback stairs
+  const tCells = w.towerDecks.get(towerKey(tx, tz));
+  if (tCells) {
+    for (const cell of tCells) {
+      if (cell.kind === 'deck') {
+        const deckY = cell.floor * FLOOR_HEIGHT;
+        if (deckY <= curY + 0.72 && deckY > bestY) {
+          bestY = deckY;
+        }
+      } else if (cell.kind === 'stair' && cell.stairDir !== undefined) {
+        const stairY = cell.floor * FLOOR_HEIGHT + getStairHeightAt(tx, tz, wx, wz, cell.stairDir);
+        if (stairY <= curY + 0.95 && curY <= (cell.floor + 1) * FLOOR_HEIGHT + 0.55 && stairY > bestY) {
+          bestY = stairY;
+        }
+      }
+    }
+  }
+
+  // Allow standing briefly atop jumpable low props (pumps, bollards, valves, hydrants, instruments, coffee sacks, crates)
   const obsTop = getGroundObstacleTop(gt);
   if (obsTop > 0.35 && obsTop <= 1.25 && curY >= obsTop - 0.2) {
-    return obsTop;
+    bestY = Math.max(bestY, obsTop);
   }
-  if (isWaterShallow(gt)) {
-    return -0.06;
-  }
-  return 0;
+  return bestY;
 }
 
 function isConnectingStairTop(w: WorldState, sx: number, sz: number, fromX: number, fromZ: number): boolean {
@@ -753,12 +959,30 @@ function isConnectingStairTop(w: WorldState, sx: number, sz: number, fromX: numb
   return sx + sd.dx === fromX && sz + sd.dz === fromZ;
 }
 
+function isConnectingTowerStairTop(
+  w: WorldState,
+  sx: number,
+  sz: number,
+  fromX: number,
+  fromZ: number,
+  fromFloor: number,
+): boolean {
+  if (fromFloor < 1) return false;
+  const downStair = getTowerStairAt(w.towerDecks, sx, sz, fromFloor - 1);
+  if (!downStair || downStair.stairDir === undefined) return false;
+  const sd = DIRS[downStair.stairDir & 3];
+  return sx + sd.dx === fromX && sz + sd.dz === fromZ;
+}
+
 export function moveEntityWithCollision(w: WorldState, ent: Entity, dx: number, dz: number): void {
   const r = 0.26;
   const curTx = Math.max(0, Math.min(GRID - 1, Math.floor(ent.x)));
   const curTz = Math.max(0, Math.min(GRID - 1, Math.floor(ent.z)));
   const curUt = w.upperTiles[curTz][curTx];
-  const onUpper = ent.y >= FLOOR_HEIGHT - 0.45 && hasUpperDeck(curUt);
+  const curFloor = Math.max(0, Math.round(ent.y / FLOOR_HEIGHT));
+  const onUpper = curFloor === 1 && ent.y >= FLOOR_HEIGHT - 0.45 && hasUpperDeck(curUt);
+  const curTowerDeck = curFloor >= 1 ? getTowerDeckAt(w.towerDecks, curTx, curTz, curFloor) : undefined;
+  const curTowerStair = findActiveTowerStair(w, curTx, curTz, ent.x, ent.z, ent.y);
 
   const canMoveTo = (nx: number, nz: number): boolean => {
     const pts: Array<[number, number]> = [
@@ -775,18 +999,50 @@ export function moveEntityWithCollision(w: WorldState, ent: Entity, dx: number, 
       const gt = w.tiles[tz][tx];
       const ut = w.upperTiles[tz][tx];
 
+      // Handrail containment while actively ascending/descending a tower switchback staircase
+      if (curTowerStair && curTowerStair.cell.stairDir !== undefined) {
+        const sd = DIRS[curTowerStair.cell.stairDir & 3];
+        if (curTowerStair.cell.floor >= 1 || ent.y > 0.25) {
+          if (sd.dx !== 0 && tz !== curTz) return false;
+          if (sd.dz !== 0 && tx !== curTx) return false;
+        }
+      }
+
       if (ent.y >= FLOOR_HEIGHT - 0.45) {
-        // Elevated Floor 1 movement & railing collision
-        if (isTallThroughUpper(gt) || isUpperSolidFixture(ut)) return false;
-        // Railed catwalk edge blocks walking off unless jumping over the railing (y >= FLOOR_HEIGHT + 0.42),
-        // stepping onto another deck, stepping onto a connected stair, or standing on PLATFORM_OPEN!
-        if (onUpper && curUt === UpperTileType.PLATFORM && ent.y < FLOOR_HEIGHT + 0.42) {
-          if (!hasUpperDeck(ut) && !isConnectingStairTop(w, tx, tz, curTx, curTz)) {
+        // Elevated Floor 1..10 movement & railing collision
+        if (isTallThroughUpper(gt) && getGroundObstacleTop(gt) > ent.y + 0.1) return false;
+        if (curFloor === 1 && isUpperSolidFixture(ut)) return false;
+
+        // Tower catwalk deck railings (Floors 1..10)
+        if (curTowerDeck && ent.y < curFloor * FLOOR_HEIGHT + 0.48) {
+          const sameDeck = Boolean(getTowerDeckAt(w.towerDecks, tx, tz, curFloor));
+          const f1Deck = curFloor === 1 && hasUpperDeck(ut);
+          const upStair = Boolean(getTowerStairAt(w.towerDecks, tx, tz, curFloor));
+          const downStair = isConnectingTowerStairTop(w, tx, tz, curTx, curTz, curFloor);
+          if (!sameDeck && !f1Deck && !upStair && !downStair) {
+            return false;
+          }
+        } else if (onUpper && !curTowerDeck && curUt === UpperTileType.PLATFORM && ent.y < FLOOR_HEIGHT + 0.42) {
+          // Standard Floor 1 railed catwalk edge
+          if (
+            !hasUpperDeck(ut) &&
+            !isConnectingStairTop(w, tx, tz, curTx, curTz) &&
+            !getTowerDeckAt(w.towerDecks, tx, tz, 1) &&
+            !getTowerStairAt(w.towerDecks, tx, tz, 1)
+          ) {
             return false;
           }
         }
       } else {
-        // Ground & Stair movement
+        // Ground & F0 Stair movement
+        // Block entering the ground-level tower staircase from the high side/sides (must enter from foot tile)
+        if (tx !== curTx || tz !== curTz) {
+          const gStair = getTowerStairAt(w.towerDecks, tx, tz, 0);
+          if (gStair && gStair.stairDir !== undefined && curTowerStair?.cell !== gStair) {
+            const sd = DIRS[gStair.stairDir & 3];
+            if (curTx !== tx - sd.dx || curTz !== tz - sd.dz) return false;
+          }
+        }
         if (isSolidTile(gt)) {
           if (isWaterDeep(gt)) {
             // Leapable while airborne!
@@ -1139,6 +1395,7 @@ export function tryKnockVessel(w: WorldState, config: ShiftConfig, seeker: Entit
   if (dist > 1.95 || seeker.y > 1.6) return false;
 
   vessel.knockFlash = 0.4;
+  seeker.checkedVesselTimes[`${vessel.x},${vessel.z}`] = w.stats.shiftElapsed;
   if (vessel.occupant) {
     triggerFlush(w, config, vessel.occupant, seeker.x, seeker.z, 'FLUSHED');
     return true;
@@ -1287,6 +1544,8 @@ export function getContextInteraction(
   preferredTile?: { tx: number; tz: number; floor?: 0 | 1 } | null,
 ): ContextAction | null {
   if (!player || player.eliminated) return null;
+  if (player.floor >= 2) return null;
+  const pf = player.floor as 0 | 1;
   if (player.role === 'hider') {
     if (player.hiddenVessel) {
       return {
@@ -1298,7 +1557,7 @@ export function getContextInteraction(
       };
     }
     if (preferredTile) {
-      if (player.floor === 0) {
+      if (pf === 0) {
         const pv = getVesselAt(w, preferredTile.tx, preferredTile.tz);
         if (pv && Math.hypot(player.x - (pv.x + 0.5), player.z - (pv.z + 0.5)) <= 1.95) {
           if (pv.occupant) {
@@ -1309,19 +1568,19 @@ export function getContextInteraction(
           }
         }
       }
-      const pvl = getValveAt(w, preferredTile.tx, preferredTile.tz, player.floor);
+      const pvl = getValveAt(w, preferredTile.tx, preferredTile.tz, pf);
       if (
         pvl &&
-        pvl.floor === player.floor &&
+        pvl.floor === pf &&
         pvl.cooldown <= 0 &&
         Math.hypot(player.x - (pvl.x + 0.5), player.z - (pvl.z + 0.5)) <= 1.95
       ) {
         return { type: 'valve', label: 'Vent Valve', tx: pvl.x, tz: pvl.z, floor: pvl.floor, valve: pvl };
       }
-      const pc = getControllerAt(w, preferredTile.tx, preferredTile.tz, player.floor);
+      const pc = getControllerAt(w, preferredTile.tx, preferredTile.tz, pf);
       if (
         pc &&
-        pc.floor === player.floor &&
+        pc.floor === pf &&
         pc.cooldown <= 0 &&
         Math.hypot(player.x - (pc.x + 0.5), player.z - (pc.z + 0.5)) <= 2.05
       ) {
@@ -1331,7 +1590,7 @@ export function getContextInteraction(
 
     let best: ContextAction | null = null;
     let bestD = 1.85;
-    if (player.floor === 0) {
+    if (pf === 0) {
       for (const v of w.vessels) {
         if (v.occupant) continue;
         if (isColdVessel(v.type) && v.defrostTimer > 0) continue;
@@ -1343,7 +1602,7 @@ export function getContextInteraction(
       }
     }
     for (const vl of w.valves) {
-      if (vl.floor !== player.floor || vl.cooldown > 0) continue;
+      if (vl.floor !== pf || vl.cooldown > 0) continue;
       const d = Math.hypot(player.x - (vl.x + 0.5), player.z - (vl.z + 0.5));
       if (d < bestD) {
         bestD = d;
@@ -1351,7 +1610,7 @@ export function getContextInteraction(
       }
     }
     for (const ctrl of w.controllers) {
-      if (ctrl.floor !== player.floor || ctrl.cooldown > 0) continue;
+      if (ctrl.floor !== pf || ctrl.cooldown > 0) continue;
       const d = Math.hypot(player.x - (ctrl.x + 0.5), player.z - (ctrl.z + 0.5));
       if (d < bestD + 0.12) {
         bestD = d;
@@ -1361,16 +1620,16 @@ export function getContextInteraction(
     return best;
   } else {
     if (preferredTile) {
-      if (player.floor === 0) {
+      if (pf === 0) {
         const pv = getVesselAt(w, preferredTile.tx, preferredTile.tz);
         if (pv && Math.hypot(player.x - (pv.x + 0.5), player.z - (pv.z + 0.5)) <= 1.95) {
           return { type: 'knock', label: `Knock ${getVesselDisplayName(pv.type)}`, tx: pv.x, tz: pv.z, vessel: pv };
         }
       }
-      const pc = getControllerAt(w, preferredTile.tx, preferredTile.tz, player.floor);
+      const pc = getControllerAt(w, preferredTile.tx, preferredTile.tz, pf);
       if (
         pc &&
-        pc.floor === player.floor &&
+        pc.floor === pf &&
         pc.cooldown <= 0 &&
         w.graceTimer <= 0 &&
         Math.hypot(player.x - (pc.x + 0.5), player.z - (pc.z + 0.5)) <= 2.05
@@ -1380,7 +1639,7 @@ export function getContextInteraction(
     }
     let best: ContextAction | null = null;
     let bestD = 1.9;
-    if (player.floor === 0) {
+    if (pf === 0) {
       for (const v of w.vessels) {
         const d = Math.hypot(player.x - (v.x + 0.5), player.z - (v.z + 0.5));
         if (d < bestD) {
@@ -1391,7 +1650,7 @@ export function getContextInteraction(
     }
     if (w.graceTimer <= 0) {
       for (const ctrl of w.controllers) {
-        if (ctrl.floor !== player.floor || ctrl.cooldown > 0) continue;
+        if (ctrl.floor !== pf || ctrl.cooldown > 0) continue;
         const d = Math.hypot(player.x - (ctrl.x + 0.5), player.z - (ctrl.z + 0.5));
         if (d < bestD + 0.1) {
           bestD = d;
@@ -1404,55 +1663,184 @@ export function getContextInteraction(
 }
 
 function updateAISeeker(w: WorldState, config: ShiftConfig, s: Entity, dt: number): void {
-  if (w.graceTimer > 0 || s.stunTimer > 0) return;
+  if (w.graceTimer > 0 || s.stunTimer > 0) {
+    s.lookPitch += (0 - s.lookPitch) * Math.min(1, dt * 8);
+    return;
+  }
 
+  const diff = DIFFS[config.diff];
+  const aiLevel = diff.aiLevel; // 1.0 (Easy) | 1.5 (Medium) | 2.0 (Hard)
+  const now = w.stats.shiftElapsed;
+  const maxNodes = Math.round(1700 + aiLevel * 550);
+
+  // Record 8x8 sector patrol memory so Seeker methodically sweeps every district
+  const sx = Math.max(0, Math.min(7, Math.floor(s.x / 8)));
+  const sz = Math.max(0, Math.min(7, Math.floor(s.z / 8)));
+  w.sectorVisitTime[sz * 8 + sx] = now;
+
+  s.aiTimer = Math.max(0, s.aiTimer - dt);
+  s.aiScanTimer = Math.max(0, s.aiScanTimer - dt);
+
+  // 1. Visual Target Acquisition (prioritize revealed / same-height / closest Hiders)
   let spottedHider: Entity | null = null;
-  let minD = 999;
+  let spottedPitch = 0;
+  let bestTargetScore = -1e9;
   for (const h of w.hiders) {
     if (h.eliminated || h.hiddenVessel) continue;
     const inMist = h.floor === 0 && isTileMisted(w, Math.floor(h.x), Math.floor(h.z));
-    if (!inMist && isPointInSeekerFOV(w, config, h.x, h.z, false, h.y)) {
-      const d = Math.hypot(h.x - s.x, h.z - s.z);
-      if (d < minD) {
-        minD = d;
+    if (inMist) continue;
+    const sight = computeSeekerSightMetrics(w, config, h.x, h.z, h.y, false);
+    if (sight.visible) {
+      let sc = -sight.dist;
+      if (isHiderRevealed(h)) sc += 4.5;
+      if (Math.abs(h.y - s.y) <= SAME_HEIGHT_TOLERANCE) sc += 3.0;
+      if (h === s.aiTargetHider) sc += 2.2;
+      if (sc > bestTargetScore) {
+        bestTargetScore = sc;
         spottedHider = h;
+        spottedPitch = Math.abs(h.y - s.y) > SAME_HEIGHT_TOLERANCE ? sight.targetPitch : 0;
       }
     }
   }
 
+  // Subtle vertical gaze sweep when patrolling/investigating near elevated catwalks or columns
+  let desiredPitch = 0;
   if (spottedHider) {
+    desiredPitch = Math.max(-1.05, Math.min(1.05, spottedPitch));
+  } else if (s.aiState === 'INVESTIGATE' && s.investigatePos && (s.investigatePos.floor ?? 0) !== s.floor) {
+    const invFloor = s.investigatePos.floor ?? 0;
+    const dInv = Math.max(1.2, Math.hypot(s.investigatePos.x - s.x, s.investigatePos.z - s.z));
+    desiredPitch = Math.max(-0.85, Math.min(0.85, Math.atan2((invFloor - s.floor) * FLOOR_HEIGHT, dInv)));
+  } else if (s.aiState === 'PATROL' || s.aiState === 'INVESTIGATE') {
+    desiredPitch = Math.sin(now * (0.9 + aiLevel * 0.25)) * (s.floor >= 1 ? 0.22 : 0.16);
+  }
+  s.lookPitch += (desiredPitch - s.lookPitch) * Math.min(1, dt * 9);
+
+  if (spottedHider) {
+    if (s.aiTargetHider === spottedHider && dt > 0.001) {
+      const vx = (spottedHider.x - s.lastTargetX) / dt;
+      const vz = (spottedHider.z - s.lastTargetZ) / dt;
+      s.lastTargetVx = s.lastTargetVx * 0.6 + vx * 0.4;
+      s.lastTargetVz = s.lastTargetVz * 0.6 + vz * 0.4;
+    } else {
+      s.lastTargetVx = 0;
+      s.lastTargetVz = 0;
+    }
+    s.lastTargetX = spottedHider.x;
+    s.lastTargetZ = spottedHider.z;
     s.aiState = 'PURSUE';
     s.aiTargetHider = spottedHider;
+    s.pendingAction = null;
     s.investigatePos = { x: spottedHider.x, z: spottedHider.z, floor: spottedHider.floor };
-    s.investigateTimer = 4.5;
+    s.investigateTimer = 3.8 + aiLevel * 1.4;
   }
 
-  if (!spottedHider && s.pulseCooldown <= 0 && s.aiTimer <= 0) {
-    if (s.aiState === 'INVESTIGATE' || Math.random() < 0.026) {
-      triggerThermalPulse(w, config, s);
-      s.aiTimer = 2.4;
+  // 2. Endgame 30s Radar Ping Tracking (Seeker actively hunts revealed ping coordinates!)
+  if (!spottedHider && w.endgameRevealTimer > 0 && s.aiState !== 'PURSUE') {
+    const alive = getAliveHiders(w);
+    if (alive.length > 0) {
+      alive.sort(
+        (a, b) =>
+          Math.hypot(a.x - s.x, a.z - s.z) +
+          Math.abs(a.floor - s.floor) * 4 -
+          (Math.hypot(b.x - s.x, b.z - s.z) + Math.abs(b.floor - s.floor) * 4),
+      );
+      const nearest = alive[0];
+      if (nearest.hiddenVessel && aiLevel >= 1.5) {
+        const hv = nearest.hiddenVessel;
+        if (!s.knockQueue.some((q) => q.x === hv.x && q.z === hv.z)) {
+          s.knockQueue.unshift({ x: hv.x, z: hv.z });
+        }
+        s.aiState = 'KNOCK_TARGET';
+      } else {
+        s.investigatePos = { x: nearest.x, z: nearest.z, floor: nearest.floor };
+        s.investigateTimer = 6.5;
+        s.aiState = 'INVESTIGATE';
+      }
     }
   }
 
-  s.aiTimer = Math.max(0, s.aiTimer - dt);
+  // 3. Smart Thermal Pulse Discipline (fire when investigating, near vessel clusters, or right after losing LOS)
+  if (!spottedHider && s.pulseCooldown <= 0 && s.aiTimer <= 0) {
+    const vesselClusterNear =
+      w.vessels.filter(
+        (v) =>
+          Math.hypot(v.x + 0.5 - s.x, v.z + 0.5 - s.z) <= THERMAL_PULSE_RADIUS - 1.5 &&
+          now - (s.checkedVesselTimes[`${v.x},${v.z}`] ?? -999) > 25,
+      ).length >= 2;
+    const pulseChance = (s.aiState === 'INVESTIGATE' ? 0.45 : vesselClusterNear ? 0.08 : 0.018) * aiLevel;
+    if (Math.random() < pulseChance) {
+      triggerThermalPulse(w, config, s);
+      s.aiTimer = Math.max(0.8, 2.2 - aiLevel * 0.55);
+    }
+  }
+
   s.sprinting = false;
 
+  // 4. State Machine
   if (s.aiState === 'PURSUE' && s.aiTargetHider) {
     const th = s.aiTargetHider;
-    if (
-      th.eliminated ||
-      th.hiddenVessel ||
-      (!isPointInSeekerFOV(w, config, th.x, th.z, false, th.y) && s.investigateTimer <= 0)
-    ) {
+    const currentlySeen = !th.eliminated && !th.hiddenVessel && isPointInSeekerFOV(w, config, th.x, th.z, false, th.y);
+    if (th.eliminated || th.hiddenVessel || (!currentlySeen && s.investigateTimer <= 0)) {
+      // If target slipped out of sight near ground hiding vessels, sweep unchecked nearby vessels!
+      if (!th.eliminated && s.floor === 0) {
+        const suspectCount = aiLevel >= 1.5 ? 2 : 1;
+        const nearbyVessels = w.vessels
+          .filter(
+            (v) =>
+              Math.hypot(v.x + 0.5 - s.lastTargetX, v.z + 0.5 - s.lastTargetZ) <= 4.8 &&
+              now - (s.checkedVesselTimes[`${v.x},${v.z}`] ?? -999) > 18,
+          )
+          .sort(
+            (a, b) =>
+              Math.hypot(a.x + 0.5 - s.lastTargetX, a.z + 0.5 - s.lastTargetZ) -
+              Math.hypot(b.x + 0.5 - s.lastTargetX, b.z + 0.5 - s.lastTargetZ),
+          );
+        for (const nv of nearbyVessels.slice(0, suspectCount)) {
+          if (!s.knockQueue.some((q) => q.x === nv.x && q.z === nv.z)) {
+            s.knockQueue.push({ x: nv.x, z: nv.z });
+          }
+        }
+        if (s.pulseCooldown <= 0 && aiLevel >= 1.5) {
+          triggerThermalPulse(w, config, s);
+        }
+      }
       s.aiState = s.knockQueue.length > 0 ? 'KNOCK_TARGET' : 'INVESTIGATE';
       s.aiTargetHider = null;
     } else {
-      s.sprinting = s.stamina > 25;
+      const distToT = Math.hypot(th.x - s.x, th.z - s.z);
+      s.sprinting = s.stamina > (aiLevel >= 1.5 ? 16 : 24);
       if (s.aiTimer <= 0 || s.path.length === 0) {
-        s.path = findPathAStar(w.tiles, w.meta, w.upperTiles, s.x, s.z, s.floor, th.x, th.z, th.floor, 1500);
-        s.aiTimer = 0.35;
+        // Predictive intercept lead when on same floor & target is moving
+        let goalX = th.x;
+        let goalZ = th.z;
+        if (currentlySeen && th.floor === s.floor && distToT > 2.2) {
+          const leadT = Math.min(0.6, distToT * 0.065) * Math.max(0.25, aiLevel - 0.5);
+          const predX = th.x + s.lastTargetVx * leadT;
+          const predZ = th.z + s.lastTargetVz * leadT;
+          const ptx = Math.floor(predX);
+          const ptz = Math.floor(predZ);
+          if (isFloorWalkableTile(w.tiles, w.upperTiles, w.towerDecks, ptx, ptz, th.floor)) {
+            goalX = predX;
+            goalZ = predZ;
+          }
+        }
+        s.path = findPathAStar(
+          w.tiles,
+          w.meta,
+          w.upperTiles,
+          s.x,
+          s.z,
+          s.floor,
+          goalX,
+          goalZ,
+          th.floor,
+          maxNodes,
+          w.towerDecks,
+        );
+        s.aiTimer = Math.max(0.18, 0.42 - aiLevel * 0.1);
       }
-      if (!isPointInSeekerFOV(w, config, th.x, th.z, false, th.y)) s.investigateTimer -= dt;
+      if (!currentlySeen) s.investigateTimer -= dt;
     }
   } else if (s.aiState === 'KNOCK_TARGET' && s.knockQueue.length > 0) {
     const target = s.knockQueue[0];
@@ -1461,27 +1849,57 @@ function updateAISeeker(w: WorldState, config: ShiftConfig, s: Entity, dt: numbe
       s.knockQueue.shift();
     } else {
       const dist = Math.hypot(s.x - (vessel.x + 0.5), s.z - (vessel.z + 0.5));
-      if (dist <= 1.65 && s.floor === 0) {
+      if (dist <= 1.7 && s.floor === 0) {
         s.facing = Math.atan2(vessel.z + 0.5 - s.z, vessel.x + 0.5 - s.x);
         tryKnockVessel(w, config, s, vessel);
         s.knockQueue.shift();
         s.path = [];
-        if (s.knockQueue.length === 0) s.aiState = 'PATROL';
+        if (s.knockQueue.length === 0) s.aiState = s.investigatePos ? 'INVESTIGATE' : 'PATROL';
       } else if (s.path.length === 0 || s.aiTimer <= 0) {
         const adj = nearestAdjacentWalkable(w.tiles, vessel.x, vessel.z, s.x, s.z);
-        if (adj) s.path = findPathAStar(w.tiles, w.meta, w.upperTiles, s.x, s.z, s.floor, adj.x, adj.z, 0, 1500);
-        else s.knockQueue.shift();
-        s.aiTimer = 0.65;
+        if (adj) {
+          s.path = findPathAStar(
+            w.tiles,
+            w.meta,
+            w.upperTiles,
+            s.x,
+            s.z,
+            s.floor,
+            adj.x,
+            adj.z,
+            0,
+            maxNodes,
+            w.towerDecks,
+          );
+        } else {
+          s.knockQueue.shift();
+        }
+        s.aiTimer = 0.55;
       }
-      s.sprinting = s.stamina > 45;
+      s.sprinting = s.stamina > (aiLevel >= 1.5 ? 32 : 44);
     }
   } else if (s.aiState === 'INVESTIGATE' && s.investigatePos) {
     s.investigateTimer -= dt;
     const targetFloor = s.investigatePos.floor ?? 0;
     const dist = Math.hypot(s.x - s.investigatePos.x, s.z - s.investigatePos.z);
-    if ((dist < 1.3 && s.floor === targetFloor) || s.investigateTimer <= 0) {
-      s.facing += dt * 2.4;
-      if (s.investigateTimer <= 0.4) {
+    if ((dist < 1.35 && s.floor === targetFloor) || s.investigateTimer <= 0) {
+      // Sweep head around the disturbance & queue nearby unchecked ground vessels
+      s.facing += dt * (2.5 + aiLevel * 0.5);
+      if (s.floor === 0 && s.knockQueue.length === 0 && dist < 2.2) {
+        const checkCooldown = 34 / aiLevel;
+        const nearV = w.vessels.find(
+          (v) =>
+            Math.hypot(v.x + 0.5 - s.x, v.z + 0.5 - s.z) <= 3.8 &&
+            now - (s.checkedVesselTimes[`${v.x},${v.z}`] ?? -999) > checkCooldown,
+        );
+        if (nearV) {
+          s.knockQueue.push({ x: nearV.x, z: nearV.z });
+          s.aiState = 'KNOCK_TARGET';
+          s.investigatePos = null;
+          return;
+        }
+      }
+      if (s.investigateTimer <= 0.45) {
         s.aiState = s.knockQueue.length > 0 ? 'KNOCK_TARGET' : 'PATROL';
         s.investigatePos = null;
       }
@@ -1496,19 +1914,104 @@ function updateAISeeker(w: WorldState, config: ShiftConfig, s: Entity, dt: numbe
         s.investigatePos.x,
         s.investigatePos.z,
         targetFloor,
-        1500,
+        maxNodes,
+        w.towerDecks,
       );
-      s.aiTimer = 0.75;
+      s.aiTimer = Math.max(0.42, 0.8 - aiLevel * 0.15);
     }
-    s.sprinting = s.stamina > 55 && dist > 5.0;
+    s.sprinting = s.stamina > (aiLevel >= 1.5 ? 40 : 52) && dist > 4.2;
   } else {
     s.aiState = 'PATROL';
-    if (s.path.length === 0 && w.waypoints.length > 0) {
-      // Bias patrol waypoints toward active process districts within 42 tiles so Seeker stays engaged on 128x128
-      const nearbyWps = w.waypoints.filter((wp) => Math.hypot(wp.x - s.x, wp.z - s.z) < 42);
-      const pool = nearbyWps.length > 4 ? nearbyWps : w.waypoints;
-      const wp = pool[Math.floor(Math.random() * pool.length)];
-      if (wp) s.path = findPathAStar(w.tiles, w.meta, w.upperTiles, s.x, s.z, s.floor, wp.x, wp.z, wp.floor, 1500);
+
+    // Tactical SCADA Console DCS Scans during patrol (11.5m sweep & clears steam vents!)
+    if (!s.pendingAction && s.aiScanTimer <= 0 && s.floor <= 1) {
+      const scanReach = 7.0 + aiLevel * 3.5;
+      const readyCtrl = w.controllers.find(
+        (c) =>
+          c.floor === s.floor &&
+          c.cooldown <= 0 &&
+          Math.hypot(c.x + 0.5 - s.x, c.z + 0.5 - s.z) <= scanReach,
+      );
+      if (readyCtrl) {
+        const adj =
+          readyCtrl.floor === 0
+            ? nearestAdjacentWalkable(w.tiles, readyCtrl.x, readyCtrl.z, s.x, s.z)
+            : { x: readyCtrl.x, z: readyCtrl.z };
+        if (adj) {
+          const p = findPathAStar(
+            w.tiles,
+            w.meta,
+            w.upperTiles,
+            s.x,
+            s.z,
+            s.floor,
+            adj.x + 0.5,
+            adj.z + 0.5,
+            readyCtrl.floor,
+            maxNodes,
+            w.towerDecks,
+          );
+          if (p.length > 0 || Math.hypot(s.x - (readyCtrl.x + 0.5), s.z - (readyCtrl.z + 0.5)) <= 2.0) {
+            s.path = p;
+            s.pendingAction = { type: 'controller', tx: readyCtrl.x, tz: readyCtrl.z, floor: readyCtrl.floor };
+            s.aiScanTimer = 18.0 / aiLevel;
+            return;
+          }
+        }
+      }
+    }
+
+    // Proactive Vessel Sweeps during Patrol (scaled by aiLevel)
+    if (s.floor === 0 && !s.pendingAction && s.aiTimer <= 0 && s.knockQueue.length === 0) {
+      const sweepCooldown = 44 / aiLevel;
+      const sweepRange = 4.6 + aiLevel * 1.6;
+      const candV = w.vessels.find(
+        (v) =>
+          Math.hypot(v.x + 0.5 - s.x, v.z + 0.5 - s.z) <= sweepRange &&
+          now - (s.checkedVesselTimes[`${v.x},${v.z}`] ?? -999) > sweepCooldown,
+      );
+      if (candV && Math.random() < 0.28 * aiLevel) {
+        s.knockQueue.push({ x: candV.x, z: candV.z });
+        s.aiState = 'KNOCK_TARGET';
+        s.aiTimer = 1.2;
+        return;
+      }
+    }
+
+    // Methodical Least-Recently-Visited Sector Patrol (includes F0 districts, F1 catwalks & 5F/10F columns!)
+    if (s.path.length === 0 && !s.pendingAction && w.waypoints.length > 0) {
+      let bestWp: PathNode | null = null;
+      let bestScore = -1e9;
+      for (const wp of w.waypoints) {
+        const d = Math.hypot(wp.x - s.x, wp.z - s.z);
+        if (d < 4.5 && wp.floor === s.floor) continue;
+        const wSx = Math.max(0, Math.min(7, Math.floor(wp.x / 8)));
+        const wSz = Math.max(0, Math.min(7, Math.floor(wp.z / 8)));
+        const staleness = Math.min(90, now - w.sectorVisitTime[wSz * 8 + wSx]);
+        // Prioritize stale sectors; gently encourage checking catwalks & towers without getting stuck on one tower
+        const elevBonus = wp.floor >= 2 ? 4.5 * aiLevel : wp.floor === 1 ? 3.5 : 0;
+        const sc = staleness * (0.6 + aiLevel * 0.35) + elevBonus - d * 0.42 + Math.random() * (14 / aiLevel);
+        if (sc > bestScore) {
+          bestScore = sc;
+          bestWp = wp;
+        }
+      }
+      if (bestWp) {
+        s.path = findPathAStar(
+          w.tiles,
+          w.meta,
+          w.upperTiles,
+          s.x,
+          s.z,
+          s.floor,
+          bestWp.x,
+          bestWp.z,
+          bestWp.floor,
+          maxNodes,
+          w.towerDecks,
+        );
+        s.sprinting = s.stamina > 65 && Math.hypot(bestWp.x - s.x, bestWp.z - s.z) > 16;
+      }
     }
   }
 }
@@ -1516,65 +2019,149 @@ function updateAISeeker(w: WorldState, config: ShiftConfig, s: Entity, dt: numbe
 function updateAIHider(w: WorldState, config: ShiftConfig, h: Entity, dt: number): void {
   const s = w.seeker;
   if (!s) return;
+  const diff = DIFFS[config.diff];
+  const aiLevel = diff.aiLevel; // 1.0 (Easy) | 1.5 (Medium) | 2.0 (Hard)
+  const maxNodes = Math.round(1400 + aiLevel * 500);
+
   h.aiTimer = Math.max(0, h.aiTimer - dt);
   const distSeeker = Math.hypot(h.x - s.x, h.z - s.z);
+  const dySeeker = Math.abs(h.y - s.y);
 
+  // 1. Inside Hiding Vessel — Smart Exit & Stealth Survival Decisions
   if (h.hiddenVessel) {
     const v = h.hiddenVessel;
-    if (isColdVessel(v.type) && h.shiverMeter >= getColdVesselLimits(v.type).shiverLimit - 2.2) {
+    if (isColdVessel(v.type) && h.shiverMeter >= getColdVesselLimits(v.type).shiverLimit - (1.8 + aiLevel * 0.5)) {
       exitVessel(w, h);
       h.aiState = 'EVADE';
-      h.aiTimer = 0.1;
+      h.aiTimer = 0.08;
       return;
     }
-    if (h.thermalRevealTimer > 0 && distSeeker < 8.0 && distSeeker > 2.2) {
+    // Exit proactively if thermally revealed or endgame radar exposed our vessel while Seeker approaches
+    const exposed = h.thermalRevealTimer > 0 || w.endgameRevealTimer > 0;
+    if (exposed && distSeeker < 8.5 + aiLevel * 2.2 && distSeeker > 2.3) {
       exitVessel(w, h);
       h.aiState = 'EVADE';
+      h.aiTimer = 0.08;
       return;
     }
-    if (h.aiTimer <= 0 && distSeeker > 14.0 && Math.random() < 0.2) {
+    // At 1.5x/2.0x AI, slip out the opposite side if Seeker is walking straight at our vessel from close range
+    if (aiLevel >= 1.5 && distSeeker < 4.6 && distSeeker > 2.2 && s.floor === 0) {
+      const angToV = Math.atan2(v.z + 0.5 - s.z, v.x + 0.5 - s.x);
+      let dAng = angToV - s.facing;
+      while (dAng > Math.PI) dAng -= Math.PI * 2;
+      while (dAng < -Math.PI) dAng += Math.PI * 2;
+      if (Math.abs(dAng) < 0.65 && !isThermalMasked(w, h)) {
+        exitVessel(w, h);
+        h.aiState = 'EVADE';
+        h.aiTimer = 0.08;
+        return;
+      }
+    }
+    if (h.aiTimer <= 0 && distSeeker > 15.5 && Math.random() < 0.16) {
       exitVessel(w, h);
-      h.aiTimer = 2.5;
+      h.aiTimer = 2.4;
     }
     return;
   }
 
-  // AI Hider defensive close-range stun when cornered by an unstunned Seeker
+  // Cancel any queued vessel entry immediately if Seeker can see us (prevents +15% SPOTTED penalty!)
+  const inFov = w.graceTimer <= 0 && isPointInSeekerFOV(w, config, h.x, h.z, false, h.y);
+  if (h.pendingAction?.type === 'hide' && (inFov || (distSeeker < 7.5 && s.floor === 0))) {
+    h.pendingAction = null;
+    h.path = [];
+  }
+
+  // 2. Smart Same-Height Defensive Stun Discipline
+  // Never waste 120s stun from a safe elevated catwalk/tower! Only stun when truly on same height & threatened
+  // (or rescuing a cornered ally on the same floor at 1.5x/2.0x AI).
   if (
     w.graceTimer <= 0 &&
     h.stunCooldown <= 0 &&
     s.stunTimer <= 0 &&
-    distSeeker <= 3.2 &&
-    Math.abs(h.y - s.y) <= 2.0
+    distSeeker <= STUN_RANGE - 0.15 &&
+    dySeeker <= SAME_HEIGHT_TOLERANCE + 0.12
   ) {
-    if (triggerHiderStun(w, config, h)) {
-      h.aiTimer = 0;
+    const angToH = Math.atan2(h.z - s.z, h.x - s.x);
+    let dAng = angToH - s.facing;
+    while (dAng > Math.PI) dAng -= Math.PI * 2;
+    while (dAng < -Math.PI) dAng += Math.PI * 2;
+    const seekerFacingMe = Math.abs(dAng) < 1.35 || distSeeker < 1.85;
+    const allyInDanger =
+      aiLevel >= 1.5 &&
+      w.hiders.some(
+        (ally) =>
+          ally !== h &&
+          !ally.eliminated &&
+          !ally.hiddenVessel &&
+          Math.abs(ally.y - s.y) <= SAME_HEIGHT_TOLERANCE &&
+          Math.hypot(ally.x - s.x, ally.z - s.z) < 2.6,
+      );
+    if (seekerFacingMe || inFov || allyInDanger) {
+      if (triggerHiderStun(w, config, h)) {
+        h.aiTimer = 0;
+        h.path = [];
+      }
     }
   }
 
-  const inFov = w.graceTimer <= 0 && isPointInSeekerFOV(w, config, h.x, h.z, false, h.y);
-  const threatened = inFov || distSeeker < 7.5 || h.adrenalineTimer > 0;
+  // 3. Multi-Floor Tactical Evasion when Threatened
+  const threatDist = dySeeker > SAME_HEIGHT_TOLERANCE ? 4.8 : 7.8 + aiLevel * 1.4;
+  const threatened =
+    w.graceTimer <= 0 &&
+    (inFov ||
+      h.adrenalineTimer > 0 ||
+      (distSeeker < threatDist && (dySeeker <= SAME_HEIGHT_TOLERANCE || hasClear3DLOS(w, s.x, s.y + 1.5, s.z, h.x, h.y + 1.2, h.z))));
 
   if (threatened) {
-    h.sprinting = h.stamina > 18 || h.adrenalineTimer > 0;
+    // Quiet crouch-walk when unseen & close so we don't broadcast sprint noise ripples; sprint when spotted or very close!
+    const needSprint = inFov || h.adrenalineTimer > 0 || distSeeker < 5.2 || isHiderRevealed(h);
+    h.sprinting = needSprint && (h.stamina > 14 || h.adrenalineTimer > 0);
     if (h.aiTimer <= 0 || h.path.length === 0) {
-      let bestSpot: { x: number; z: number; floor: 0 | 1 } | null = null;
+      const sFwdX = Math.cos(s.facing);
+      const sFwdZ = Math.sin(s.facing);
+      let bestSpot: PathNode | null = null;
       let bestScore = -1e9;
-      for (let tries = 0; tries < 16; tries++) {
-        const tx = Math.max(2, Math.min(GRID - 3, Math.floor(h.x + (Math.random() - 0.5) * 26)));
-        const tz = Math.max(2, Math.min(GRID - 3, Math.floor(h.z + (Math.random() - 0.5) * 26)));
+
+      // Sample ground escape candidates
+      const groundSamples = Math.round(14 + aiLevel * 6);
+      for (let tries = 0; tries < groundSamples; tries++) {
+        const tx = Math.max(2, Math.min(GRID - 3, Math.floor(h.x + (Math.random() - 0.5) * 28)));
+        const tz = Math.max(2, Math.min(GRID - 3, Math.floor(h.z + (Math.random() - 0.5) * 28)));
         if (isSolidTile(w.tiles[tz][tx]) || isWaterDeep(w.tiles[tz][tx])) continue;
-        const dFromS = Math.hypot(tx + 0.5 - s.x, tz + 0.5 - s.z);
-        const dFromH = Math.hypot(tx + 0.5 - h.x, tz + 0.5 - h.z);
-        let sc = dFromS * 2.2 - dFromH * 0.35;
-        if (!hasClearLOS(w, s.x, s.z, tx + 0.5, tz + 0.5)) sc += 5.5;
-        if (isTileMisted(w, tx, tz)) sc += 3.5;
-        if (isWaterShallow(w.tiles[tz][tx])) sc -= 4.0;
+        const cx = tx + 0.5;
+        const cz = tz + 0.5;
+        const dFromS = Math.hypot(cx - s.x, cz - s.z);
+        const dFromH = Math.hypot(cx - h.x, cz - h.z);
+        // Penalize running directly into Seeker's forward gaze cone
+        const dotFwd = ((cx - s.x) * sFwdX + (cz - s.z) * sFwdZ) / Math.max(0.5, dFromS);
+        let sc = dFromS * 2.15 - dFromH * 0.32 - Math.max(0, dotFwd) * (5.5 * aiLevel);
+        if (!hasClearLOS(w, s.x, s.z, cx, cz, false, 0)) sc += 5.5 + aiLevel * 1.4;
+        if (isTileMisted(w, tx, tz)) sc += 4.2;
+        if (isAcousticHumMasked(w, cx, cz)) sc += 2.2;
+        if (isWaterShallow(w.tiles[tz][tx])) sc -= 5.2;
         if (sc > bestScore) {
           bestScore = sc;
-          bestSpot = { x: tx + 0.5, z: tz + 0.5, floor: 0 };
+          bestSpot = { x: cx, z: cz, floor: 0 };
         }
       }
+
+      // Also score elevated F1 catwalks & climbable 5F/10F tower decks for vertical escape!
+      for (const wp of w.waypoints) {
+        if (wp.floor < 1) continue;
+        const dFromH = Math.hypot(wp.x - h.x, wp.z - h.z);
+        if (dFromH > 26) continue;
+        const dFromS = Math.hypot(wp.x - s.x, wp.z - s.z);
+        const floorSep = Math.abs(wp.floor - s.floor);
+        let sc = dFromS * 1.95 - dFromH * 0.35 + floorSep * (3.2 * aiLevel);
+        if (!hasClear3DLOS(w, s.x, s.y + 1.5, s.z, wp.x, wp.floor * FLOOR_HEIGHT + 1.2, wp.z)) {
+          sc += 6.0;
+        }
+        if (sc > bestScore) {
+          bestScore = sc;
+          bestSpot = { x: wp.x, z: wp.z, floor: wp.floor };
+        }
+      }
+
       if (bestSpot) {
         h.path = findPathAStar(
           w.tiles,
@@ -1586,83 +2173,176 @@ function updateAIHider(w: WorldState, config: ShiftConfig, h: Entity, dt: number
           bestSpot.x,
           bestSpot.z,
           bestSpot.floor,
-          1200,
+          maxNodes,
+          w.towerDecks,
         );
       }
-      h.aiTimer = 0.85;
+      h.aiTimer = Math.max(0.45, 0.92 - aiLevel * 0.2);
     }
     return;
   }
 
-  h.sprinting = h.sprintPath && h.stamina > 25;
+  // 4. Quiet Stealth Discipline when Unseen (suppress noisy sprint near Seeker unless in Grace Period)
+  const safeToSprint = w.graceTimer > 0 || distSeeker > 12.5 || dySeeker >= FLOOR_HEIGHT;
+  h.sprinting = h.sprintPath && safeToSprint && h.stamina > 24;
+
+  // 5. Proactive Stealth, Decoys, Catwalk & Tower Positioning
   if (h.path.length === 0 && h.aiTimer <= 0) {
-    h.sprintPath = false;
+    h.sprintPath = w.graceTimer > 0;
     const roll = Math.random();
-    const readyValves = w.valves.filter(
-      (vl) =>
-        vl.floor === 0 &&
-        vl.cooldown <= 0 &&
-        Math.hypot(vl.x + 0.5 - s.x, vl.z + 0.5 - s.z) > 6.5 &&
-        Math.hypot(vl.x + 0.5 - h.x, vl.z + 0.5 - h.z) < 22.0,
-    );
+    const seekerChasingAlly =
+      w.graceTimer <= 0 &&
+      s.aiState === 'PURSUE' &&
+      s.aiTargetHider !== null &&
+      s.aiTargetHider !== h;
+
+    // Tactical SCADA Decoy (extra likely when distracting Seeker away from a chased teammate!)
     const readyControllers = w.controllers.filter(
       (c) =>
-        c.floor === 0 &&
+        c.floor === h.floor &&
         c.cooldown <= 0 &&
         Math.hypot(c.x + 0.5 - s.x, c.z + 0.5 - s.z) > 7.5 &&
         Math.hypot(c.x + 0.5 - h.x, c.z + 0.5 - h.z) < 22.0,
     );
-    if (roll < 0.14 && readyControllers.length > 0) {
+    if (w.graceTimer <= 0 && roll < (seekerChasingAlly ? 0.34 : 0.12 * aiLevel) && readyControllers.length > 0) {
       const ctrl = readyControllers[Math.floor(Math.random() * readyControllers.length)];
-      const adj = nearestAdjacentWalkable(w.tiles, ctrl.x, ctrl.z, h.x, h.z);
+      const adj =
+        ctrl.floor === 0
+          ? nearestAdjacentWalkable(w.tiles, ctrl.x, ctrl.z, h.x, h.z)
+          : { x: ctrl.x, z: ctrl.z };
       if (adj) {
-        h.path = findPathAStar(w.tiles, w.meta, w.upperTiles, h.x, h.z, h.floor, adj.x, adj.z, 0, 1200);
-        h.pendingAction = { type: 'controller', tx: ctrl.x, tz: ctrl.z, floor: 0 };
-        h.aiTimer = 4.2;
+        h.path = findPathAStar(
+          w.tiles,
+          w.meta,
+          w.upperTiles,
+          h.x,
+          h.z,
+          h.floor,
+          adj.x + 0.5,
+          adj.z + 0.5,
+          ctrl.floor,
+          maxNodes,
+          w.towerDecks,
+        );
+        h.pendingAction = { type: 'controller', tx: ctrl.x, tz: ctrl.z, floor: ctrl.floor };
+        h.aiTimer = 4.0;
         return;
       }
     }
-    if (roll < 0.28 && readyValves.length > 0) {
+
+    // Tactical Steam Valve Screen
+    const readyValves = w.valves.filter(
+      (vl) =>
+        vl.floor === h.floor &&
+        vl.cooldown <= 0 &&
+        Math.hypot(vl.x + 0.5 - s.x, vl.z + 0.5 - s.z) > 6.5 &&
+        Math.hypot(vl.x + 0.5 - h.x, vl.z + 0.5 - h.z) < 20.0,
+    );
+    if (w.graceTimer <= 0 && roll < 0.24 && readyValves.length > 0) {
       const vl = readyValves[Math.floor(Math.random() * readyValves.length)];
-      const adj = nearestAdjacentWalkable(w.tiles, vl.x, vl.z, h.x, h.z);
+      const adj =
+        vl.floor === 0
+          ? nearestAdjacentWalkable(w.tiles, vl.x, vl.z, h.x, h.z)
+          : { x: vl.x, z: vl.z };
       if (adj) {
-        h.path = findPathAStar(w.tiles, w.meta, w.upperTiles, h.x, h.z, h.floor, adj.x, adj.z, 0, 1200);
-        h.pendingAction = { type: 'valve', tx: vl.x, tz: vl.z, floor: 0 };
-        h.aiTimer = 3.8;
+        h.path = findPathAStar(
+          w.tiles,
+          w.meta,
+          w.upperTiles,
+          h.x,
+          h.z,
+          h.floor,
+          adj.x + 0.5,
+          adj.z + 0.5,
+          vl.floor,
+          maxNodes,
+          w.towerDecks,
+        );
+        h.pendingAction = { type: 'valve', tx: vl.x, tz: vl.z, floor: vl.floor };
+        h.aiTimer = 3.6;
         return;
       }
     }
+
+    // Concealment inside Thermal-Masked Reactors or Distant Ground Vessels (only when unseen!)
     const freeVessels = w.vessels.filter(
       (v) =>
         !v.occupant &&
         !(isColdVessel(v.type) && v.defrostTimer > 0) &&
-        Math.hypot(v.x + 0.5 - s.x, v.z + 0.5 - s.z) > 7.5 &&
+        Math.hypot(v.x + 0.5 - s.x, v.z + 0.5 - s.z) > 9.0 &&
         Math.hypot(v.x + 0.5 - h.x, v.z + 0.5 - h.z) < 24.0,
     );
-    if (roll < 0.64 && freeVessels.length > 0) {
-      freeVessels.sort(
-        (a, b) =>
+    if (h.floor === 0 && roll < 0.56 && freeVessels.length > 0) {
+      freeVessels.sort((a, b) => {
+        const aThermal = a.type === TileType.REACTOR ? -6 * aiLevel : 0;
+        const bThermal = b.type === TileType.REACTOR ? -6 * aiLevel : 0;
+        const aCold = isColdVessel(a.type) ? 4 : 0;
+        const bCold = isColdVessel(b.type) ? 4 : 0;
+        return (
           Math.hypot(a.x - h.x, a.z - h.z) -
-          Math.hypot(b.x - h.x, b.z - h.z) +
-          (a.type === TileType.REACTOR ? -4 : 0) -
-          (b.type === TileType.REACTOR ? -4 : 0),
-      );
-      const v = freeVessels[Math.min(freeVessels.length - 1, Math.floor(Math.random() * Math.min(4, freeVessels.length)))];
+          Math.hypot(a.x - s.x, a.z - s.z) * 0.45 +
+          aThermal +
+          aCold -
+          (Math.hypot(b.x - h.x, b.z - h.z) - Math.hypot(b.x - s.x, b.z - s.z) * 0.45 + bThermal + bCold)
+        );
+      });
+      const v = freeVessels[Math.min(freeVessels.length - 1, Math.floor(Math.random() * Math.min(3, freeVessels.length)))];
       const adj = nearestAdjacentWalkable(w.tiles, v.x, v.z, h.x, h.z);
       if (adj) {
-        h.path = findPathAStar(w.tiles, w.meta, w.upperTiles, h.x, h.z, h.floor, adj.x, adj.z, 0, 1200);
+        h.path = findPathAStar(
+          w.tiles,
+          w.meta,
+          w.upperTiles,
+          h.x,
+          h.z,
+          h.floor,
+          adj.x,
+          adj.z,
+          0,
+          maxNodes,
+          w.towerDecks,
+        );
         h.pendingAction = { type: 'hide', tx: v.x, tz: v.z };
-        h.aiTimer = 5.0;
+        h.aiTimer = 4.6;
         return;
       }
     }
-    // Roam to nearby waypoints including Floor 1 elevated catwalks!
-    const nearWps = w.waypoints.filter((wp) => Math.hypot(wp.x - h.x, wp.z - h.z) < 38);
-    const pool = nearWps.length > 4 ? nearWps : w.waypoints;
-    if (pool.length > 0) {
-      const wp = pool[Math.floor(Math.random() * pool.length)];
-      if (wp) h.path = findPathAStar(w.tiles, w.meta, w.upperTiles, h.x, h.z, h.floor, wp.x, wp.z, wp.floor, 1200);
-      h.aiTimer = 3.2;
+
+    // Reposition to distant, LOS-broken waypoints including F1 Catwalks & climbable 5F/10F Towers (spreading away from teammates!)
+    let bestWp: PathNode | null = null;
+    let bestScore = -1e9;
+    for (const wp of w.waypoints) {
+      const dH = Math.hypot(wp.x - h.x, wp.z - h.z);
+      if (dH > 40 || (dH < 3.0 && wp.floor === h.floor)) continue;
+      const dS = Math.hypot(wp.x - s.x, wp.z - s.z);
+      let allyCrowding = 0;
+      for (const ally of w.hiders) {
+        if (ally === h || ally.eliminated) continue;
+        if (Math.hypot(wp.x - ally.x, wp.z - ally.z) < 8.0 && ally.floor === wp.floor) allyCrowding += 5.0;
+      }
+      const elevBonus = wp.floor >= 2 ? 5.5 * aiLevel : wp.floor === 1 ? 3.8 * aiLevel : 0;
+      const sc = dS * 1.15 + elevBonus - dH * 0.25 - allyCrowding + Math.random() * (12 / aiLevel);
+      if (sc > bestScore) {
+        bestScore = sc;
+        bestWp = wp;
+      }
+    }
+    if (bestWp) {
+      h.path = findPathAStar(
+        w.tiles,
+        w.meta,
+        w.upperTiles,
+        h.x,
+        h.z,
+        h.floor,
+        bestWp.x,
+        bestWp.z,
+        bestWp.floor,
+        maxNodes,
+        w.towerDecks,
+      );
+      h.sprintPath = w.graceTimer > 0 || distSeeker > 15.0;
+      h.aiTimer = 3.0;
     }
   }
 }
@@ -1717,16 +2397,18 @@ function stepEntityPhysics(
   }
 
   const isStunned = ent.stunTimer > 0;
+  const isGraceFrozen = ent.role === 'seeker' && w.graceTimer > 0;
+  const movementLocked = isStunned || isGraceFrozen;
   let mx = 0;
   let mz = 0;
-  if (isStunned) {
+  if (movementLocked) {
     ent.path = [];
     ent.pendingAction = null;
     ent.sprinting = false;
     ent.sprintPath = false;
     ent.jumpBufferTimer = 0;
-    if (Math.random() < dt * 9.0) {
-      spawnParticles(w, ent.x, ent.y + 1.35, ent.z, 1, Math.random() < 0.7 ? '#5ce1e6' : '#f5a623', 0.55, 0.9);
+    if (isStunned && Math.random() < dt * 9.0) {
+      spawnParticles(w, ent.x, ent.y + 1.35, ent.z, 1, Math.random() < 0.7 ? '#ffffff' : '#5ce1e6', 0.55, 0.9);
     }
   } else if (inputVec && (inputVec.x !== 0 || inputVec.z !== 0)) {
     mx = inputVec.x;
@@ -1740,16 +2422,20 @@ function stepEntityPhysics(
     const dx = wp.x - ent.x;
     const dz = wp.z - ent.z;
     const d = Math.hypot(dx, dz);
-    if (d < 0.22) {
+    if (d < 0.22 && Math.abs(ent.floor - wp.floor) <= 1) {
       ent.path.shift();
       if (ent.path.length === 0) ent.sprintPath = false;
+    } else if (d < 0.22) {
+      // Floor desynced from multi-floor path; clear so AI cleanly replans from current floor
+      ent.path = [];
+      ent.sprintPath = false;
     } else {
       mx = dx / d;
       mz = dz / d;
     }
   }
 
-  if (!isStunned && ent.pendingAction && ent.path.length === 0) {
+  if (!movementLocked && ent.pendingAction && ent.path.length === 0) {
     const act = ent.pendingAction;
     ent.pendingAction = null;
     if (act.type === 'hide') {
@@ -1767,8 +2453,8 @@ function stepEntityPhysics(
     }
   }
 
-  const moving = !isStunned && (mx !== 0 || mz !== 0);
-  const wantSprint = !isStunned && (ent.isPlayer ? playerSprintHeld || ent.sprintPath : ent.sprinting) && moving && ent.stamina > 3;
+  const moving = !movementLocked && (mx !== 0 || mz !== 0);
+  const wantSprint = !movementLocked && (ent.isPlayer ? playerSprintHeld || ent.sprintPath : ent.sprinting) && moving && ent.stamina > 3;
   const isSprinting = wantSprint && ent.knockCooldown <= 0;
 
   if (isSprinting) {
@@ -1831,11 +2517,12 @@ function stepEntityPhysics(
     ent.walkAnim = 0;
   }
 
-  // Vertical Jump, Gravity, Stair Ramp & Two-Floor Deck Resolution
+  // Vertical Jump, Gravity, Stair Ramp & Multi-Floor Deck Resolution (F0..F10)
   const tx = Math.max(0, Math.min(GRID - 1, Math.floor(ent.x)));
   const tz = Math.max(0, Math.min(GRID - 1, Math.floor(ent.z)));
   const curGroundTile = w.tiles[tz][tx];
   const onStair = isStairTile(curGroundTile);
+  const onTowerStair = Boolean(findActiveTowerStair(w, tx, tz, ent.x, ent.z, ent.y));
   const supportY = getSupportHeightAt(w, ent.x, ent.z, ent.y);
 
   if (ent.grounded) {
@@ -1855,7 +2542,7 @@ function stepEntityPhysics(
     }
   }
 
-  if (ent.grounded && onStair && ent.vy <= 0) {
+  if (ent.grounded && (onStair || onTowerStair) && ent.vy <= 0) {
     // Smooth linear stair climb/descent without bounce!
     ent.y = supportY;
     ent.vy = 0;
@@ -1876,7 +2563,7 @@ function stepEntityPhysics(
     if (ent.y > ent.fallStartY) ent.fallStartY = ent.y;
 
     // Prevent bonking head into underside of a Floor 1 catwalk deck while jumping from Ground
-    if (ent.vy > 0 && ent.floor === 0 && hasUpperDeck(w.upperTiles[tz][tx]) && !onStair) {
+    if (ent.vy > 0 && ent.floor === 0 && hasUpperDeck(w.upperTiles[tz][tx]) && !onStair && !onTowerStair) {
       const ceilingY = FLOOR_HEIGHT - 1.78;
       if (ent.y > ceilingY) {
         ent.y = ceilingY;
@@ -1918,7 +2605,7 @@ function stepEntityPhysics(
     }
   }
 
-  ent.floor = ent.y >= FLOOR_HEIGHT * 0.58 ? 1 : 0;
+  ent.floor = Math.max(0, Math.round(ent.y / FLOOR_HEIGHT));
 
   // Footstep acoustics & water splash ripples (only when grounded!)
   if (moving && ent.grounded && ent.stepAccum >= 0.98) {
@@ -1944,9 +2631,9 @@ function stepEntityPhysics(
         if (ent.isPlayer) SFX.step('chilled');
       } else if (isSprinting) {
         emitNoiseRipple(w, ent.x, ent.z, 4.4, '#f5a623', ent.role === 'hider', ent.y);
-        if (ent.isPlayer) SFX.step(ent.floor === 1 || onStair ? 'metal' : 'normal');
+        if (ent.isPlayer) SFX.step(ent.floor >= 1 || onStair || onTowerStair ? 'metal' : 'normal');
       } else if (ent.isPlayer) {
-        SFX.step(ent.floor === 1 || onStair ? 'metal' : 'normal');
+        SFX.step(ent.floor >= 1 || onStair || onTowerStair ? 'metal' : 'normal');
       }
     }
   }
@@ -2068,6 +2755,7 @@ export function stepSimulation(
 
   if (w.seeker) {
     if (w.seeker.isPlayer) {
+      w.seeker.lookPitch = camSight?.pitch ?? 0;
       stepEntityPhysics(w, config, w.seeker, dt, playerMoveVec, playerSprintHeld, forcedPlayerFacing);
     } else {
       updateAISeeker(w, config, w.seeker, dt);
@@ -2085,13 +2773,15 @@ export function stepSimulation(
     }
   }
 
-  // Hider-Hider soft-slide (same elevation band only!)
+  // Hider-Hider soft-slide (same elevation band only; skipped on narrow multi-floor tower staircases so allies pass smoothly!)
   for (let i = 0; i < w.hiders.length; i++) {
     const a = w.hiders[i];
-    if (a.eliminated || a.hiddenVessel) continue;
+    if (a.eliminated || a.hiddenVessel || a.floor >= 2) continue;
+    if (findActiveTowerStair(w, Math.floor(a.x), Math.floor(a.z), a.x, a.z, a.y)) continue;
     for (let j = i + 1; j < w.hiders.length; j++) {
       const b = w.hiders[j];
-      if (b.eliminated || b.hiddenVessel || Math.abs(a.y - b.y) > 1.2) continue;
+      if (b.eliminated || b.hiddenVessel || b.floor >= 2 || Math.abs(a.y - b.y) > 1.2) continue;
+      if (findActiveTowerStair(w, Math.floor(b.x), Math.floor(b.z), b.x, b.z, b.y)) continue;
       const dx = b.x - a.x;
       const dz = b.z - a.z;
       const d = Math.hypot(dx, dz);
@@ -2103,11 +2793,12 @@ export function stepSimulation(
     }
   }
 
-  // Seeker-Hider solid contact -> instant elimination, +25% Alert, zero post-tag cooldown (blocked while Seeker stunned)
+  // Seeker-Hider solid contact -> instant elimination, +25% Alert, zero post-tag cooldown
+  // Blocked while Seeker is stunned OR whenever Hider and Seeker are on a different height (> 0.55m)
   if (w.graceTimer <= 0 && w.seeker && w.seeker.stunTimer <= 0) {
     for (const h of w.hiders) {
       if (h.eliminated || h.hiddenVessel) continue;
-      if (Math.abs(h.y - w.seeker.y) > 1.35) continue;
+      if (Math.abs(h.y - w.seeker.y) > SAME_HEIGHT_TOLERANCE) continue;
       const d = Math.hypot(h.x - w.seeker.x, h.z - w.seeker.z);
       if (d < 0.68) {
         eliminateHiderOnTag(w, config, h, w.seeker.x, w.seeker.z);
@@ -2179,9 +2870,13 @@ export function stepSimulation(
       }
     }
 
+    // Single-target Alert rate cap: spotting multiple Hiders simultaneously never multiplies Alert gain
+    let bestAlertScale = 0;
+
     // Revealed Hiders bypass the 5-second lock-on bar and raise Alert immediately
     for (const h of visibleRevealed) {
-      addMeter(w, diff.fillRate * getAlertScale(config, h) * dt);
+      const scale = getAlertScale(config, h);
+      if (scale > bestAlertScale) bestAlertScale = scale;
       if (!h.inFovPrev) {
         if (h.isPlayer || config.role === 'seeker') SFX.alertSting();
         h.alertBadge = '!';
@@ -2196,7 +2891,8 @@ export function stepSimulation(
     // Unrevealed Hiders raise Alert only after the 5-second visual lock-on bar fills
     for (const h of visibleUnrevealed) {
       if (lockComplete) {
-        addMeter(w, diff.fillRate * getAlertScale(config, h) * dt);
+        const scale = getAlertScale(config, h);
+        if (scale > bestAlertScale) bestAlertScale = scale;
         if (!h.inFovPrev || !prevLocked) {
           if (h.isPlayer || config.role === 'seeker') SFX.alertSting();
           h.alertBadge = '!';
@@ -2207,6 +2903,10 @@ export function stepSimulation(
         }
       }
       h.inFovPrev = true;
+    }
+
+    if (bestAlertScale > 0) {
+      addMeter(w, diff.fillRate * bestAlertScale * dt);
     }
 
     // Decay Alert only when no Hider is currently in Seeker line-of-sight

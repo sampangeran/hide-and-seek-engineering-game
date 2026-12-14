@@ -46,7 +46,7 @@ export const MAP_CATALOG: MapCatalogItem[] = [
     meta: '2 Floors · Ponds · 5 Reactors',
     perks: [
       '5 Exothermic Reactors with Thermal Mask',
-      'Twin Retention Ponds & F1 Bridge Spans',
+      'Oil Drum Pallets & Wellhead Pressure Skids',
       'Tall Distillation Columns & Catwalk Rings',
     ],
     fallbackBg: 'linear-gradient(135deg, #243b4f 0%, #526e82 55%, #1d2c3a 100%)',
@@ -57,10 +57,10 @@ export const MAP_CATALOG: MapCatalogItem[] = [
     label: 'Green Ammonia Plant',
     shortLabel: 'Green Ammonia',
     themeLabel: 'Crisp Daylight · Wind & Solar',
-    meta: '2 Floors · Solar Electrolyzers',
+    meta: '2 Floors · Turbines & Solar',
     perks: [
+      '16m Spinning Wind Turbines & Solar Panel Racks',
       'Solar PEM Electrolyzer Decks & H2 Arrays',
-      'See-Through Security Fence Horizon Views',
       'Deionized Water Lagoon & Cryo Frost Lanes',
     ],
     fallbackBg: 'linear-gradient(135deg, #1b4d47 0%, #3d8f86 55%, #142f36 100%)',
@@ -70,12 +70,12 @@ export const MAP_CATALOG: MapCatalogItem[] = [
     category: 'heavy',
     label: 'Petrochemical Plant',
     shortLabel: 'Petrochem',
-    themeLabel: 'Golden Sunset · Flare Towers',
-    meta: '2 Floors · Cracker Furnaces',
+    themeLabel: 'Golden Sunset · 5F & 10F Towers',
+    meta: 'Up to 10 Floors · Flare Stacks',
     perks: [
-      'Radiant Cracker Furnaces with Thermal Mask',
-      'Timed Quench Steam Plumes for Visual Cover',
-      'Dense Overhead Ethylene Pipe Bridges',
+      'Climbable 5-Floor & 10-Floor Distillation Columns',
+      'Radiant Cracker Furnaces & Flickering Flare Stacks',
+      'Dense Overhead Ethylene Pipe Bridges & Steam',
     ],
     fallbackBg: 'linear-gradient(135deg, #4b2b1e 0%, #9b522c 55%, #231922 100%)',
   },
@@ -85,10 +85,10 @@ export const MAP_CATALOG: MapCatalogItem[] = [
     label: 'Instant Coffee Plant',
     shortLabel: 'Instant Coffee',
     themeLabel: 'Bright Daylight · Roaster Yard',
-    meta: '2 Floors · Ponds · Mixers',
+    meta: '2 Floors · Beans & Roasters',
     perks: [
-      'Loud Agitator Mixers with Acoustic Hum Mask',
-      'Freeze Crystallizer Vaults (11s Cold Cover)',
+      'Burlap Coffee Bean Sacks & Copper Roaster Trays',
+      'Loud Agitator Mixers & Freeze Crystallizers (11s)',
       'Elevated F1 Mezzanines & Conveyor Shortcuts',
     ],
     fallbackBg: 'linear-gradient(135deg, #4b392b 0%, #826449 55%, #232c36 100%)',
@@ -99,10 +99,10 @@ export const MAP_CATALOG: MapCatalogItem[] = [
     label: 'Instant Noodle Factory',
     shortLabel: 'Instant Noodle',
     themeLabel: 'Warm Morning · Culinary Hall',
-    meta: '2 Floors · Steam & Frying Lines',
+    meta: '2 Floors · Crates & Hoppers',
     perks: [
-      'High-Speed Directional Noodle Conveyor Belts',
-      'Culinary Steam Tunnels & Warm Fryer Cover',
+      'Ramen Carton Pallets & Golden Spice Hoppers',
+      'High-Speed Noodle Belts & Culinary Steam Tunnels',
       'Blast Chillers (9s) & F1 QA Overpasses',
     ],
     fallbackBg: 'linear-gradient(135deg, #543e21 0%, #a07330 55%, #252b34 100%)',
@@ -113,11 +113,11 @@ export const MAP_CATALOG: MapCatalogItem[] = [
     label: 'Dairy Factory & Farm',
     shortLabel: 'Dairy & Farm',
     themeLabel: 'Sunny Meadow · Ranch Fence',
-    meta: '2 Floors · Pastures & Grazing Cows',
+    meta: '2 Floors · Tractors & Cows',
     perks: [
-      'Animated Grazing Cows & Jumpable Fences',
+      'Red Farm Tractors, Milk Churns & Grazing Cows',
       'Red Timber Dairy Barn with F1 Hay Loft',
-      'Tall Ranch Perimeter & Open Meadow Sightlines',
+      'Jumpable Pasture Fences & Hay Bale Cover',
     ],
     fallbackBg: 'linear-gradient(135deg, #2b5d34 0%, #649e52 55%, #396e94 100%)',
   },
@@ -150,49 +150,49 @@ export interface LegendEntry {
 export const CHEM_LEGEND: LegendEntry[] = [
   { tile: TileType.COLUMN, name: 'Distillation & Absorbers', desc: 'Tall fractionators with F1 steel catwalk rings & stairs' },
   { tile: TileType.REACTOR, name: 'Exothermic Reactors (×5)', desc: '1-cap hide + THERMAL MASK · paired with knockout drums' },
+  { tile: TileType.BARREL_PALLET, name: 'Oil Drums & Wellhead Skids', desc: 'Jumpable 55-gal barrel pallets & Christmas-tree valve skids' },
   { tile: TileType.POND_SHALLOW, name: 'Retention Ponds & Bridge', desc: 'Wadeable splashy banks · deep basin blocked · F1 bridge' },
-  { tile: TileType.ASSEMBLY_ZONE, name: 'Assembly Plazas & Roads', desc: 'Open yard muster pads, ISO signs & jumpable bollards' },
   { tile: TileType.CONTROLLER, name: 'PLC/DCS, Valves & HSE Gear', desc: '2-floor SCADA decoys/scans · showers, hydrants & signs' },
 ];
 
 export const AMMONIA_LEGEND: LegendEntry[] = [
+  { tile: TileType.WIND_TURBINE, name: 'Wind Turbines & Solar Racks', desc: '16m spinning wind turbines & jumpable tilted solar panel rows' },
   { tile: TileType.ELECTROLYZER, name: 'Solar PEM Electrolyzers', desc: 'Emerald H2 stacks with tilted PV canopies & F1 service decks' },
   { tile: TileType.REACTOR, name: 'Haber-Bosch Converters', desc: 'High-pressure synthesis hiding vessels with THERMAL MASK' },
-  { tile: TileType.ABSORBER, name: 'ASU & Cold Liquefaction', desc: 'Air separation columns, cryo pipe racks & frost trail lanes' },
   { tile: TileType.POND_SHALLOW, name: 'Deionized Water Lagoon', desc: 'Central wadeable basin with F1 catwalk span & deep center' },
   { tile: TileType.CONTROLLER, name: 'Green SCADA & HSE Yard', desc: '2-floor DCS decoys, safety showers, wind socks & muster plazas' },
 ];
 
 export const PETROCHEM_LEGEND: LegendEntry[] = [
-  { tile: TileType.FURNACE, name: 'Steam Cracker Furnaces', desc: 'Radiant fireboxes with tall flue stacks + THERMAL MASK aura' },
-  { tile: TileType.COLUMN, name: 'Fractionator & Olefin Towers', desc: 'Dense tall column blocks with overhead F1 flare catwalks' },
+  { tile: TileType.COLUMN_10F, name: '5F & 10F Climbable Columns', desc: 'Multi-floor spiral catwalks & switchback stairs up to 26m!' },
+  { tile: TileType.FLARE_STACK, name: 'Safety Flare Stacks & Furnaces', desc: 'Flickering combustion stacks & cracker fireboxes (Thermal Mask)' },
   { tile: TileType.STEAM_VENT, name: 'Quench & Flare Steam Vents', desc: 'Timed plume cover + relief valves & pressurized knockout drums' },
   { tile: TileType.POND_SHALLOW, name: 'API Separator & Fire Pond', desc: 'Dual process ponds with splash edges & F1 bridge crossings' },
   { tile: TileType.PIPE_BRIDGE, name: 'Walkable Pipe Racks & DCS', desc: 'Overhead ethylene headers, hydrants, bollards & SCADA rooms' },
 ];
 
 export const FOOD_LEGEND: LegendEntry[] = [
+  { tile: TileType.COFFEE_SACK, name: 'Coffee Bean Sacks & Roasters', desc: 'Jumpable burlap coffee bean pallets & warm rotary cooling trays' },
   { tile: TileType.MIXER, name: 'Tall Agitator Mixers', desc: 'Blending towers + F1 mezzanine · 1-cap hide + HUM MASK' },
   { tile: TileType.CRYSTALLIZER, name: 'Freeze Crystallizer Hall', desc: '11s SHIVER cold hide + 8s defrost · overhead F1 walkways' },
   { tile: TileType.POND_SHALLOW, name: 'Cooling Ponds & Bridge', desc: 'Shallow splash banks · blocked deep center · F1 footbridge' },
   { tile: TileType.CONVEYOR, name: 'Conveyors, Silos & CIP', desc: 'Extraction silos, directional belts & washdown mist bays' },
-  { tile: TileType.SIGN_ASSEMBLY, name: 'Assembly Plazas & HSE', desc: 'Open dispatch roads, wind socks, hazard signs & DCS panels' },
 ];
 
 export const NOODLE_LEGEND: LegendEntry[] = [
+  { tile: TileType.NOODLE_CRATE, name: 'Ramen Crates & Spice Hoppers', desc: 'Jumpable ramen shipping pallets & stainless seasoning hoppers' },
   { tile: TileType.CONVEYOR, name: 'Long Noodle Belt Lines', desc: 'High-speed directional dough, wave-cut & seasoning conveyors' },
   { tile: TileType.STEAM_VENT, name: 'Steam Tunnel & Fryer Deck', desc: 'Dense culinary steam plumes + warm thermal fryer vessels' },
   { tile: TileType.SILO, name: 'Flour Silos & Dough Mixers', desc: 'Bulk grain silos + loud agitator mixers with HUM MASK cover' },
   { tile: TileType.CHILLER, name: 'Cooling Tunnels & CIP Bays', desc: '9s SHIVER blast chillers, washdown mist & F1 QA catwalks' },
-  { tile: TileType.POND_SHALLOW, name: 'Wastewater Cooling Basin', desc: 'Splashy shoreline + F1 footbridge & NW/SE dispatch plazas' },
 ];
 
 export const DAIRY_LEGEND: LegendEntry[] = [
+  { tile: TileType.FARM_TRACTOR, name: 'Farm Tractors & Milk Churns', desc: 'Red utility tractors & stainless dairy churns beside the barn' },
   { tile: TileType.GRASS, name: 'Grazing Cow Pastures', desc: 'Sunlit green meadows with animated Holstein & Brown Swiss cows' },
   { tile: TileType.FENCE, name: 'Timber Fences & Hay Bales', desc: 'Jumpable pasture fences (Space) & vaultable straw bales' },
   { tile: TileType.BARN_WALL, name: 'Red Dairy Barn & Milking Hall', desc: 'Timber barn loft with F1 hay catwalks, silos & cooling tanks' },
   { tile: TileType.CRYSTALLIZER, name: 'Pasteurizer & Cold Vaults', desc: 'Stainless milk silos, chillers, CIP wash bays & bottling belts' },
-  { tile: TileType.POND_SHALLOW, name: 'Farm Pond & Footbridge', desc: 'Wadeable farm pond banks with overhead F1 bridge crossing' },
 ];
 
 export const CUSTOM_LEGEND: LegendEntry[] = [
@@ -288,11 +288,17 @@ export const EDITOR_TOOL_GROUPS: Array<{
   {
     title: 'Green, Petro & Farm',
     items: [
+      { tile: TileType.COLUMN_5F, label: '5F Climbable Column', short: '5-floor tower' },
+      { tile: TileType.COLUMN_10F, label: '10F Climbable Column', short: '10-floor tower' },
+      { tile: TileType.FLARE_STACK, label: 'Safety Flare Stack', short: 'Flame + Mask' },
+      { tile: TileType.WIND_TURBINE, label: 'Wind Turbine', short: '16m spinning' },
+      { tile: TileType.SOLAR_PANEL, label: 'Solar Panel Rack', short: 'Jumpable PV' },
       { tile: TileType.ELECTROLYZER, label: 'Solar Electrolyzer', short: 'H2 + PV roof' },
       { tile: TileType.FURNACE, label: 'Cracker Furnace', short: 'Thermal Mask' },
       { tile: TileType.BARN_WALL, label: 'Timber Barn Wall', short: 'Red dairy wall' },
       { tile: TileType.FENCE, label: 'Timber Fence', short: 'Jumpable' },
       { tile: TileType.HAY_BALE, label: 'Farm Hay Bale', short: 'Jumpable cover' },
+      { tile: TileType.FARM_TRACTOR, label: 'Farm Utility Tractor', short: 'Tall cover' },
     ],
   },
   {
@@ -324,6 +330,8 @@ export const EDITOR_TOOL_GROUPS: Array<{
       { tile: TileType.ABSORBER, label: 'Amine Absorber', short: '4.6m LOS' },
       { tile: TileType.REACTOR, label: 'Exothermic Reactor', short: 'Hide + Mask' },
       { tile: TileType.DRUM, label: 'Knockout Drum', short: 'Vessel Hide' },
+      { tile: TileType.BARREL_PALLET, label: 'Oil Drum Pallet', short: 'Jumpable cover' },
+      { tile: TileType.WELLHEAD_SKID, label: 'Wellhead Manifold', short: 'Jumpable skid' },
       { tile: TileType.STEAM_VENT, label: 'Steam Vent', short: '5s/6s Plume' },
       { tile: TileType.CRYO_RACK, label: 'Cryo Pipe Rack', short: 'Frost Trail' },
     ],
@@ -331,6 +339,11 @@ export const EDITOR_TOOL_GROUPS: Array<{
   {
     title: 'Food & Dairy',
     items: [
+      { tile: TileType.COFFEE_SACK, label: 'Coffee Bean Sacks', short: 'Jumpable cover' },
+      { tile: TileType.ROASTER_TRAY, label: 'Bean Roaster Tray', short: 'Warm + Jump' },
+      { tile: TileType.NOODLE_CRATE, label: 'Ramen Crate Stack', short: 'Jumpable cover' },
+      { tile: TileType.SPICE_HOPPER, label: 'Spice Hopper Bin', short: 'Jumpable cover' },
+      { tile: TileType.MILK_CHURN, label: 'Dairy Milk Churns', short: 'Jumpable cover' },
       { tile: TileType.SILO, label: 'Process Silo', short: 'Tall Hide' },
       { tile: TileType.MIXER, label: 'Tall Agitator Mixer', short: 'Hide + Hum' },
       { tile: TileType.CRYSTALLIZER, label: 'Freeze Crystallizer', short: '11s Cold' },

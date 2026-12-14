@@ -539,17 +539,27 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
                         }`}
                       >
                         <div>
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="font-display text-sm sm:text-base font-bold text-[#f2f7fc]">
-                              {d.label}
-                            </span>
-                            <span className="font-mono-num text-xs font-black text-[#f5a623]">
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="font-display text-sm sm:text-base font-bold text-[#f2f7fc] leading-tight">
+                                {d.label}
+                              </div>
+                              <div className="mt-0.5 font-mono-num text-[11px] text-[#9fb5c9]">
+                                {d.tierTag} <span aria-hidden="true">·</span>{' '}
+                                <span className="text-[#5ce1e6] font-bold">{d.aiLevel.toFixed(1)}× AI</span>
+                              </div>
+                            </div>
+                            <span className="font-mono-num text-xs font-black text-[#f5a623] shrink-0">
                               +{d.winAP} AP
                             </span>
                           </div>
                           <div className="mt-3 space-y-1.5 font-mono-num text-[11px] text-[#9fb5c9]">
                             <div className="flex justify-between">
-                              <span>AI Speed</span>
+                              <span>AI Level</span>
+                              <span className="text-[#5ce1e6] font-bold">{d.aiLevel.toFixed(1)}×</span>
+                            </div>
+                            <div className="flex justify-between">
+                              <span>Run Speed</span>
                               <span className="text-[#e3effa]">{d.aiSpeed.toFixed(2)}×</span>
                             </div>
                             <div className="flex justify-between">
@@ -559,12 +569,10 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
                               </span>
                             </div>
                             <div className="flex justify-between">
-                              <span>Alert Fill</span>
-                              <span className="text-[#e3effa]">{d.fillRate}%/s</span>
-                            </div>
-                            <div className="flex justify-between">
-                              <span>Alert Decay</span>
-                              <span className="text-[#e3effa]">{d.decayRate}%/s</span>
+                              <span>Alert Fill / Decay</span>
+                              <span className="text-[#e3effa]">
+                                {d.fillRate}% / {d.decayRate}%
+                              </span>
                             </div>
                           </div>
                         </div>

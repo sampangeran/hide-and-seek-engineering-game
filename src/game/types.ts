@@ -11,6 +11,7 @@ export const STUN_DURATION = 3.5; // 3.5-second full Seeker stun
 export const STUN_RANGE = 3.5; // 3.5m close-range stun radius
 export const ENDGAME_BOOST_TIME = 30.0; // Final 30 seconds Seeker speed boost window
 export const ENDGAME_REVEAL_DURATION = 5.0; // 5-second minimap reveal of all alive Hiders at 00:30
+export const SAME_HEIGHT_TOLERANCE = 0.55; // Max vertical delta (m) considered same height for tagging & horizontal sight
 
 export enum TileType {
   FLOOR = 0,
@@ -50,6 +51,19 @@ export enum TileType {
   ELECTROLYZER = 34,
   FURNACE = 35,
   BARN_WALL = 36,
+  COFFEE_SACK = 37,
+  ROASTER_TRAY = 38,
+  WIND_TURBINE = 39,
+  SOLAR_PANEL = 40,
+  COLUMN_5F = 41,
+  COLUMN_10F = 42,
+  FLARE_STACK = 43,
+  BARREL_PALLET = 44,
+  WELLHEAD_SKID = 45,
+  NOODLE_CRATE = 46,
+  SPICE_HOPPER = 47,
+  MILK_CHURN = 48,
+  FARM_TRACTOR = 49,
 }
 
 export enum UpperTileType {
@@ -86,6 +100,8 @@ export const DIRS: DirSpec[] = [
 export interface DifficultyConfig {
   id: DifficultyId;
   label: string;
+  tierTag: 'Easy' | 'Medium' | 'Hard';
+  aiLevel: number;
   aiSpeed: number;
   fovRange: number;
   fovHalfAngle: number;
@@ -99,35 +115,41 @@ export const DIFFS: Record<DifficultyId, DifficultyConfig> = {
   trainee: {
     id: 'trainee',
     label: 'Trainee',
-    aiSpeed: 0.9,
-    fovRange: 11.0,
-    fovHalfAngle: (36 * Math.PI) / 180,
+    tierTag: 'Easy',
+    aiLevel: 1.0,
+    aiSpeed: 1.0,
+    fovRange: 11.5,
+    fovHalfAngle: (37 * Math.PI) / 180,
     fillRate: 13.5,
     decayRate: 4.5,
     winAP: 100,
-    summary: '0.90× AI · Standard Sight · +100 AP Win',
+    summary: '1.0× AI · Easy · Standard Sight · +100 AP Win',
   },
   operator: {
     id: 'operator',
     label: 'Operator',
-    aiSpeed: 1.05,
-    fovRange: 13.5,
-    fovHalfAngle: (41 * Math.PI) / 180,
+    tierTag: 'Medium',
+    aiLevel: 1.5,
+    aiSpeed: 1.08,
+    fovRange: 14.0,
+    fovHalfAngle: (42 * Math.PI) / 180,
     fillRate: 17.5,
     decayRate: 2.8,
     winAP: 175,
-    summary: '1.05× AI · Wide Sight · +175 AP Win',
+    summary: '1.5× AI · Medium · Wide Sight · +175 AP Win',
   },
   chief: {
     id: 'chief',
     label: 'Chief Inspector',
-    aiSpeed: 1.18,
-    fovRange: 16.0,
-    fovHalfAngle: (46 * Math.PI) / 180,
+    tierTag: 'Hard',
+    aiLevel: 2.0,
+    aiSpeed: 1.16,
+    fovRange: 16.5,
+    fovHalfAngle: (47 * Math.PI) / 180,
     fillRate: 22,
     decayRate: 1.5,
     winAP: 275,
-    summary: '1.18× AI · Long Sight · +275 AP Win',
+    summary: '2.0× AI · Hard · Long Sight · +275 AP Win',
   },
 };
 
@@ -257,7 +279,16 @@ export interface PendingAction {
 export interface PathNode {
   x: number;
   z: number;
-  floor: 0 | 1;
+  floor: number;
+}
+
+export interface TowerDeckCell {
+  floor: number; // 0..(maxFloor-1) for stair base; 1..maxFloor for walkable deck landing
+  kind: 'deck' | 'stair';
+  stairDir?: number; // DIRS index (0=N, 1=E, 2=S, 3=W) ascending from `floor` to `floor + 1`
+  colX: number;
+  colZ: number;
+  maxFloor: number;
 }
 
 export interface Entity {
@@ -269,16 +300,17 @@ export interface Entity {
   outfitId: string;
   palette: PaletteSpec;
   x: number;
-  y: number; // Vertical world elevation (0 = Ground, 2.6 = Floor 1 Catwalk, mid-air during jump/stairs)
+  y: number; // Vertical world elevation (0 = Ground, 2.6 = F1 Catwalk, up to 26.0 = F10 Tower)
   z: number;
   vy: number;
-  floor: 0 | 1;
+  floor: number;
   grounded: boolean;
   coyoteTimer: number;
   jumpBufferTimer: number;
   fallStartY: number;
   inWater: boolean;
   facing: number; // yaw angle in world XZ (atan2(dz, dx))
+  lookPitch: number; // vertical gaze pitch in radians (0 = level, +up, -down)
   stamina: number;
   stamDelay: number;
   sprinting: boolean;
@@ -304,10 +336,16 @@ export interface Entity {
   badgeTimer: number;
   aiState: string;
   aiTimer: number;
-  investigatePos: { x: number; z: number; floor?: 0 | 1 } | null;
+  investigatePos: { x: number; z: number; floor?: number } | null;
   investigateTimer: number;
   knockQueue: Array<{ x: number; z: number }>;
   aiTargetHider: Entity | null;
+  lastTargetX: number;
+  lastTargetZ: number;
+  lastTargetVx: number;
+  lastTargetVz: number;
+  aiScanTimer: number;
+  checkedVesselTimes: Record<string, number>;
 }
 
 export interface RippleFX {
@@ -385,6 +423,8 @@ export interface WorldState {
   reactors: VesselState[];
   heatSources: Array<{ x: number; z: number }>;
   humSources: Array<{ x: number; z: number }>;
+  towerDecks: Map<string, TowerDeckCell[]>;
+  sectorVisitTime: number[];
   waypoints: PathNode[];
   shiftTimer: number;
   graceTimer: number;
@@ -417,7 +457,7 @@ export interface HudSnapshot {
   stamina: number;
   cameraMode: CameraMode;
   thirdZoomDist: number;
-  playerFloor: 0 | 1;
+  playerFloor: number;
   airborne: boolean;
   inWater: boolean;
   pointerLocked: boolean;
