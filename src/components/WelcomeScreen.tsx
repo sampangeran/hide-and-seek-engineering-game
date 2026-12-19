@@ -73,9 +73,9 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
 
         <div className="bg-[#101821]/90 border border-[#f5a623]/80 px-3 py-1.5 text-right">
           <span className="text-[10px] uppercase tracking-widest text-[#9bb0c4] mr-2">
-            ACHIEVEMENT PTS
+            SHIFT CREDITS
           </span>
-          <span className="font-mono-num text-sm font-black text-[#f5a623]">{ap} AP</span>
+          <span className="font-mono-num text-sm font-black text-[#f5a623]">{ap} CR</span>
         </div>
       </div>
 
@@ -121,7 +121,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
               onClick={onOpenLocker}
               className="mc-btn py-3 px-2 text-xs sm:text-sm font-display font-bold tracking-[0.08em]"
             >
-              Character Locker
+              Locker &amp; Perks
             </button>
             <button
               onClick={onOpenEditor}

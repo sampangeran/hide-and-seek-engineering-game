@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { SFX } from './audio';
 import {
+  cloneBlueprint,
   DEFAULT_HIDER_SPAWN,
   DEFAULT_SEEKER_SPAWN,
   getColdVesselLimits,
@@ -19,6 +20,7 @@ import {
   validateMapConnectivity,
 } from './maps';
 import {
+  calculateShiftCredits,
   createWorld,
   cycleSpectateTarget,
   exitVessel,
@@ -32,6 +34,9 @@ import {
   getVentAt,
   getVesselAt,
   isAcousticHumMasked,
+  isPointInToxicGas,
+  isPowerBrownoutActive,
+  isSteamBlowoutActive,
   isThermalMasked,
   isTileMisted,
   requestEntityJump,
@@ -39,6 +44,7 @@ import {
   spawnShiftEntities,
   stepSimulation,
   takeOverSpectatedTeammate,
+  triggerActivePerk,
   triggerHiderStun,
   triggerThermalPulse,
   tryEnterVessel,
@@ -54,13 +60,20 @@ import {
   CHUNK_SIZE,
   CHUNKS_PER_SIDE,
   DIFFS,
+  EditorDragPayload,
   Entity,
   FLOOR_HEIGHT,
   GameState,
+  getActivePerkSpec,
+  getPassivePerkSpec,
+  GRAPHICS_PRESETS,
+  GraphicsQuality,
   GRID,
   HudSnapshot,
+  MapBlueprint,
   MapId,
   PALETTES,
+  PerfStats,
   ProgressData,
   ReportData,
   Role,
@@ -73,6 +86,7 @@ import {
   WorldState,
 } from './types';
 import {
+  batchStaticUnitBoxes,
   buildChunkStaticLayer,
   buildEquipmentRig,
   buildOutdoorYard,
@@ -99,6 +113,8 @@ const _raycaster = new THREE.Raycaster();
 const _groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
 const _dummyObj = new THREE.Object3D();
 const _tmpCol = new THREE.Color();
+const _brownoutBgCol = new THREE.Color(0x0b121b);
+const MAX_FOV_TRIANGLES = 128;
 
 function detectSoftwareWebGL(): boolean {
   try {
@@ -117,6 +133,7 @@ function detectSoftwareWebGL(): boolean {
 
 export interface EngineCallbacks {
   onHudUpdate: (snap: HudSnapshot) => void;
+  onPerfUpdate?: (perf: PerfStats) => void;
   onShiftFinish: (report: ReportData) => void;
   onGameStateRequest: (next: GameState) => void;
   onEditorValidation: (valid: boolean) => void;
@@ -124,8 +141,7 @@ export interface EngineCallbacks {
 }
 
 interface DynamicFloorVisual {
-  mat?: THREE.MeshStandardMaterial;
-  auraMesh?: THREE.Mesh;
+  padMesh?: THREE.Mesh;
   steamMesh?: THREE.Mesh;
   cipMistMesh?: THREE.Mesh;
   tx: number;
@@ -198,9 +214,15 @@ export class VoxelEngine {
   private chunkSharedMats: ChunkSharedMaterials;
   private sharedTileGeo: THREE.PlaneGeometry;
   private sharedBeltGeo: THREE.BoxGeometry;
+  private sharedSteamGeo: THREE.BoxGeometry;
+  private sharedUpperSteamGeo: THREE.BoxGeometry;
+  private sharedNozzleGeo: THREE.BoxGeometry;
+  private sharedCipMistGeo: THREE.BoxGeometry;
   private sharedSteamMat: THREE.MeshStandardMaterial;
   private sharedValveSteamMat: THREE.MeshStandardMaterial;
   private sharedCipMistMat: THREE.MeshStandardMaterial;
+  private sharedCipDryMat: THREE.MeshStandardMaterial;
+  private sharedCipWetMat: THREE.MeshStandardMaterial;
   private sharedNozzleMat: THREE.MeshStandardMaterial;
   private sharedVentFloorMat: THREE.MeshStandardMaterial;
   private sharedCryoMat: THREE.MeshStandardMaterial;
@@ -234,12 +256,38 @@ export class VoxelEngine {
   private entityVisuals = new Map<string, DynamicEntityVisual>();
   private vesselBadges = new Map<string, THREE.Sprite>();
   private fovMesh: THREE.Mesh;
+  private fovPositions: Float32Array;
+  private fovPosAttr: THREE.BufferAttribute;
   private editorGhost: THREE.Mesh;
   private rippleMeshes: THREE.Mesh[] = [];
   private pulseRingMesh: THREE.Mesh;
   private pulseDomeMesh: THREE.Mesh;
   private particleMesh: THREE.InstancedMesh;
   private floaterSprites = new Map<number, THREE.Sprite>();
+  private toxicGasGroup: THREE.Group;
+  private toxicGasRingMesh: THREE.Mesh;
+  private toxicGasCloudGroup: THREE.Group;
+  private toxicGasLobes: THREE.Mesh[] = [];
+  private brownoutSeekerLight: THREE.PointLight;
+  private brownoutFade = 0;
+  private flareMeshes3D = new Map<number, THREE.Group>();
+  private editorSpawnSeekerBeacon: THREE.Group;
+  private editorSpawnHiderBeacon: THREE.Group;
+
+  // Zero-GC scratch pools, shadow focus cache, editor dirty-chunk queue & FPS telemetry
+  private graphicsQuality: GraphicsQuality = 'medium';
+  private lastSunSnapX = NaN;
+  private lastSunSnapZ = NaN;
+  private lastEditorHoverCoord = '';
+  private dirtyEditorChunks = new Set<string>();
+  private editorSyncTimer: number | null = null;
+  private lastDragPreviewMs = 0;
+  private scratchAllEnts: Entity[] = [];
+  private scratchActiveFloaterIds = new Set<number>();
+  private scratchActiveFlareIds = new Set<number>();
+  private perfFrameCount = 0;
+  private perfWindowStartMs = 0;
+  private perfAccumFrameMs = 0;
 
   // Cached 128x128 offscreen terrain image for zero-overhead HUD minimap rendering
   private minimapCacheCanvas: HTMLCanvasElement;
@@ -269,6 +317,8 @@ export class VoxelEngine {
   public editorBrush: TileType = TileType.WALL;
   public editorUpperBrush: UpperTileType = UpperTileType.PLATFORM;
   public editorBeltDir = 1;
+  public editorSpawnTool: Role | null = null;
+  private activeDragPayload: EditorDragPayload | null = null;
 
   // Movement, 3rd-person zoom & multi-touch state
   private keys = { up: false, down: false, left: false, right: false, sprint: false };
@@ -329,17 +379,20 @@ export class VoxelEngine {
     this.minimapCacheCanvas.height = GRID;
     this.minimapCacheCtx = this.minimapCacheCanvas.getContext('2d');
 
-    // 1. Renderer setup (Three.js r160+ PBR + Software WebGL Guard)
+    this.graphicsQuality = this.isSoftwareGl ? 'low' : initialConfig.graphicsQuality ?? initialProgress.graphicsQuality ?? 'medium';
+    const qSpec = GRAPHICS_PRESETS[this.graphicsQuality];
+
+    // 1. Renderer setup (Three.js r160+ PBR + Software WebGL Guard + Quality Preset)
     this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.isSoftwareGl,
+      antialias: !this.isSoftwareGl && this.graphicsQuality !== 'low',
       powerPreference: 'high-performance',
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.08;
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
-    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, qSpec.maxDpr));
+    this.renderer.shadowMap.enabled = !this.isSoftwareGl && qSpec.shadows;
+    this.renderer.shadowMap.type = this.graphicsQuality === 'high' ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
     this.renderer.domElement.style.display = 'block';
     this.renderer.domElement.style.width = '100%';
     this.renderer.domElement.style.height = '100%';
@@ -358,7 +411,7 @@ export class VoxelEngine {
     // 3. Camera (far plane = 280 so the 185-radius sky dome & voxel sun never clip from any corner)
     this.camera = new THREE.PerspectiveCamera(56, 16 / 9, 0.1, 280);
 
-    // 4. Industrial Daylight Lighting Rig with per-map mood tuning & player-tracked high-res Sun Shadow Frustum
+    // 4. Industrial Daylight Lighting Rig with per-map mood tuning & quality-scaled Sun Shadow Frustum
     const hemi = new THREE.HemisphereLight(0xd4eafc, 0x454f59, 0.92);
     hemi.position.set(GRID / 2, 56, GRID / 2);
     this.scene.add(hemi);
@@ -367,9 +420,9 @@ export class VoxelEngine {
     const sun = new THREE.DirectionalLight(0xffe8c2, 2.15);
     sun.position.set(GRID / 2 + 34, 42, GRID / 2 + 26);
     sun.target.position.set(GRID / 2, 0, GRID / 2);
-    sun.castShadow = !this.isSoftwareGl;
-    sun.shadow.mapSize.width = 2048;
-    sun.shadow.mapSize.height = 2048;
+    sun.castShadow = !this.isSoftwareGl && qSpec.shadows;
+    sun.shadow.mapSize.width = qSpec.shadowMapSize;
+    sun.shadow.mapSize.height = qSpec.shadowMapSize;
     sun.shadow.camera.near = 6;
     sun.shadow.camera.far = 145;
     sun.shadow.camera.left = -38;
@@ -406,8 +459,20 @@ export class VoxelEngine {
     this.sharedTileGeo = new THREE.PlaneGeometry(1, 1);
     this.sharedTileGeo.rotateX(-Math.PI / 2);
     this.sharedBeltGeo = new THREE.BoxGeometry(0.96, 0.08, 0.96);
-    this.protectedGeos.add(this.sharedTileGeo);
-    this.protectedGeos.add(this.sharedBeltGeo);
+    this.sharedSteamGeo = new THREE.BoxGeometry(0.86, 2.2, 0.86);
+    this.sharedUpperSteamGeo = new THREE.BoxGeometry(0.86, 2.1, 0.86);
+    this.sharedNozzleGeo = new THREE.BoxGeometry(0.35, 0.14, 0.35);
+    this.sharedCipMistGeo = new THREE.BoxGeometry(0.94, 2.45, 0.94);
+    const registerGeo = (g: THREE.BufferGeometry) => {
+      g.userData.shared = true;
+      this.protectedGeos.add(g);
+    };
+    registerGeo(this.sharedTileGeo);
+    registerGeo(this.sharedBeltGeo);
+    registerGeo(this.sharedSteamGeo);
+    registerGeo(this.sharedUpperSteamGeo);
+    registerGeo(this.sharedNozzleGeo);
+    registerGeo(this.sharedCipMistGeo);
 
     this.sharedSteamMat = new THREE.MeshStandardMaterial({
       color: 0xe4eff7,
@@ -429,6 +494,20 @@ export class VoxelEngine {
       opacity: 0.44,
       roughness: 0.9,
       depthWrite: false,
+    });
+    this.sharedCipDryMat = new THREE.MeshStandardMaterial({
+      map: this.tex.floorCipDry,
+      roughness: 0.72,
+      metalness: 0.2,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+    });
+    this.sharedCipWetMat = new THREE.MeshStandardMaterial({
+      map: this.tex.floorCipWet,
+      roughness: 0.14,
+      metalness: 0.2,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
     });
     this.sharedNozzleMat = new THREE.MeshStandardMaterial({ color: 0x8ea6ba, roughness: 0.3, metalness: 0.85 });
     this.sharedVentFloorMat = new THREE.MeshStandardMaterial({
@@ -500,10 +579,17 @@ export class VoxelEngine {
       flange: new THREE.MeshStandardMaterial({ color: 0x364652, roughness: 0.48, metalness: 0.78 }),
     };
 
-    // Register all shared materials so per-chunk disposal never touches them
+    // Register all shared materials so per-chunk disposal & auto-batcher never dispose them
     const registerMat = (m: THREE.Material | THREE.Material[]) => {
-      if (Array.isArray(m)) m.forEach((x) => this.protectedMaterials.add(x));
-      else this.protectedMaterials.add(m);
+      if (Array.isArray(m)) {
+        m.forEach((x) => {
+          x.userData.shared = true;
+          this.protectedMaterials.add(x);
+        });
+      } else {
+        m.userData.shared = true;
+        this.protectedMaterials.add(m);
+      }
     };
     registerMat(this.chunkSharedMats.wallBase);
     registerMat(this.chunkSharedMats.wallBody);
@@ -534,6 +620,8 @@ export class VoxelEngine {
     registerMat(this.sharedSteamMat);
     registerMat(this.sharedValveSteamMat);
     registerMat(this.sharedCipMistMat);
+    registerMat(this.sharedCipDryMat);
+    registerMat(this.sharedCipWetMat);
     registerMat(this.sharedNozzleMat);
     registerMat(this.sharedVentFloorMat);
     registerMat(this.sharedCryoMat);
@@ -566,11 +654,18 @@ export class VoxelEngine {
     this.scene.add(this.ambientCowGroup);
     this.scene.add(this.entityGroup);
     this.scene.add(this.fxGroup);
+    this.lockerGroup.visible = false;
     this.scene.add(this.lockerGroup);
 
-    // 6. Diegetic World Overlays (FOV Cone, Editor Ghost, Thermal Pulse, Instanced Particles)
+    // 6. Diegetic World Overlays (Zero-GC Pre-Allocated FOV Cone, Editor Ghost, Thermal Pulse, Instanced Particles)
+    const fovGeo = new THREE.BufferGeometry();
+    this.fovPositions = new Float32Array(MAX_FOV_TRIANGLES * 9);
+    this.fovPosAttr = new THREE.BufferAttribute(this.fovPositions, 3);
+    this.fovPosAttr.setUsage(THREE.DynamicDrawUsage);
+    fovGeo.setAttribute('position', this.fovPosAttr);
+    fovGeo.setDrawRange(0, 0);
     this.fovMesh = new THREE.Mesh(
-      new THREE.BufferGeometry(),
+      fovGeo,
       new THREE.MeshBasicMaterial({
         color: 0xf5a623,
         transparent: true,
@@ -582,6 +677,7 @@ export class VoxelEngine {
         polygonOffsetUnits: -1,
       }),
     );
+    this.fovMesh.frustumCulled = false;
     this.fovMesh.position.y = 0.045;
     this.fovMesh.renderOrder = 2;
     this.fxGroup.add(this.fovMesh);
@@ -636,6 +732,132 @@ export class VoxelEngine {
     this.particleMesh.frustumCulled = false;
     this.particleMesh.count = 0;
     this.fxGroup.add(this.particleMesh);
+
+    // Dynamic Shift Event: Localized Toxic Gas Leak 3D cloud + ground warning ring
+    this.toxicGasGroup = new THREE.Group();
+    this.toxicGasGroup.visible = false;
+    const gasRingGeo = new THREE.RingGeometry(0.92, 1.0, 48);
+    gasRingGeo.rotateX(-Math.PI / 2);
+    this.toxicGasRingMesh = new THREE.Mesh(
+      gasRingGeo,
+      new THREE.MeshBasicMaterial({
+        color: 0xa3e635,
+        transparent: true,
+        opacity: 0.72,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    );
+    this.toxicGasRingMesh.position.y = 0.07;
+    this.toxicGasGroup.add(this.toxicGasRingMesh);
+
+    this.toxicGasCloudGroup = new THREE.Group();
+    const gasDomeMat = new THREE.MeshStandardMaterial({
+      color: 0x76e83a,
+      emissive: 0x4d9c19,
+      emissiveIntensity: 0.45,
+      transparent: true,
+      opacity: 0.24,
+      roughness: 0.9,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const gasDome = new THREE.Mesh(
+      new THREE.SphereGeometry(1, 20, 12, 0, Math.PI * 2, 0, Math.PI * 0.54),
+      gasDomeMat,
+    );
+    gasDome.scale.set(1, 0.48, 1);
+    this.toxicGasCloudGroup.add(gasDome);
+
+    const lobeMat = new THREE.MeshStandardMaterial({
+      color: 0xa3e635,
+      emissive: 0x3b7a14,
+      emissiveIntensity: 0.35,
+      transparent: true,
+      opacity: 0.2,
+      roughness: 0.95,
+      depthWrite: false,
+    });
+    const lobeGeo = new THREE.SphereGeometry(0.46, 12, 10);
+    const lobeOffsets: Array<[number, number, number, number]> = [
+      [0.42, 0.16, 0.24, 1.05],
+      [-0.4, 0.18, 0.28, 0.95],
+      [0.12, 0.15, -0.44, 1.1],
+      [-0.36, 0.14, -0.32, 0.9],
+      [0.0, 0.26, 0.0, 1.15],
+      [0.46, 0.12, -0.18, 0.85],
+      [-0.14, 0.2, 0.44, 0.9],
+      [0.24, 0.22, 0.08, 0.88],
+    ];
+    this.toxicGasLobes = [];
+    for (let i = 0; i < lobeOffsets.length; i++) {
+      const [lx, ly, lz, sc] = lobeOffsets[i];
+      const m = new THREE.Mesh(lobeGeo, lobeMat);
+      m.position.set(lx, ly, lz);
+      m.scale.set(sc, sc * 0.62, sc);
+      m.visible = i < qSpec.gasLobeCount;
+      this.toxicGasLobes.push(m);
+      this.toxicGasCloudGroup.add(m);
+    }
+    this.toxicGasGroup.add(this.toxicGasCloudGroup);
+    this.fxGroup.add(this.toxicGasGroup);
+
+    // Dynamic Shift Event: Power Brownout Seeker headlamp light
+    this.brownoutSeekerLight = new THREE.PointLight(0xffbe55, 0, 18, 1.5);
+    this.brownoutSeekerLight.position.set(GRID / 2, 2.2, GRID / 2);
+    this.fxGroup.add(this.brownoutSeekerLight);
+
+    // Level Editor 3D Spawn Point Beacons (Seeker = Crimson/Amber, Hider = Emerald/Cyan)
+    const makeSpawnBeacon = (hex: number, ringHex: number): THREE.Group => {
+      const g = new THREE.Group();
+      const baseRingGeo = new THREE.RingGeometry(0.32, 0.48, 24);
+      baseRingGeo.rotateX(-Math.PI / 2);
+      const baseRing = new THREE.Mesh(
+        baseRingGeo,
+        new THREE.MeshBasicMaterial({
+          color: ringHex,
+          transparent: true,
+          opacity: 0.9,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        }),
+      );
+      baseRing.position.y = 0.08;
+      g.add(baseRing);
+
+      const pillar = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.14, 0.24, 2.8, 12),
+        new THREE.MeshStandardMaterial({
+          color: hex,
+          emissive: hex,
+          emissiveIntensity: 0.72,
+          transparent: true,
+          opacity: 0.74,
+          roughness: 0.3,
+        }),
+      );
+      pillar.position.y = 1.45;
+      g.add(pillar);
+
+      const orb = new THREE.Mesh(
+        new THREE.OctahedronGeometry(0.32, 0),
+        new THREE.MeshStandardMaterial({
+          color: ringHex,
+          emissive: hex,
+          emissiveIntensity: 0.95,
+          roughness: 0.2,
+        }),
+      );
+      orb.position.y = 3.15;
+      orb.name = 'beaconOrb';
+      g.add(orb);
+      g.visible = false;
+      return g;
+    };
+    this.editorSpawnSeekerBeacon = makeSpawnBeacon(0xff4d4f, 0xf5a623);
+    this.editorSpawnHiderBeacon = makeSpawnBeacon(0x39e58c, 0x5ce1e6);
+    this.fxGroup.add(this.editorSpawnSeekerBeacon);
+    this.fxGroup.add(this.editorSpawnHiderBeacon);
 
     // Build dedicated 3D Character Locker studio pedestal outside the 128x128 yard
     this.buildLockerPedestal();
@@ -831,11 +1053,49 @@ export class VoxelEngine {
     this.lockerYaw += deltaRad;
   }
 
+  public applyGraphicsQuality(quality: GraphicsQuality): void {
+    const resolved: GraphicsQuality = this.isSoftwareGl ? 'low' : quality;
+    this.graphicsQuality = resolved;
+    this.config.graphicsQuality = resolved;
+    const spec = GRAPHICS_PRESETS[resolved];
+
+    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, spec.maxDpr));
+    this.handleResize();
+
+    const wantShadows = !this.isSoftwareGl && spec.shadows;
+    const prevShadowType = this.renderer.shadowMap.type;
+    const nextShadowType = resolved === 'high' ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
+    this.renderer.shadowMap.enabled = wantShadows;
+    this.sunLight.castShadow = wantShadows;
+    if (prevShadowType !== nextShadowType) {
+      this.renderer.shadowMap.type = nextShadowType;
+    }
+    if (wantShadows && this.sunLight.shadow.mapSize.width !== spec.shadowMapSize) {
+      this.sunLight.shadow.mapSize.width = spec.shadowMapSize;
+      this.sunLight.shadow.mapSize.height = spec.shadowMapSize;
+      if (this.sunLight.shadow.map) {
+        this.sunLight.shadow.map.dispose();
+        this.sunLight.shadow.map = null;
+      }
+    }
+    this.renderer.shadowMap.needsUpdate = true;
+    this.lastSunSnapX = NaN;
+    this.lastSunSnapZ = NaN;
+
+    for (let i = 0; i < this.toxicGasLobes.length; i++) {
+      this.toxicGasLobes[i].visible = i < spec.gasLobeCount;
+    }
+  }
+
   public setConfig(partial: Partial<ShiftConfig>): void {
     const prevMap = this.config.mapId;
+    const prevQuality = this.config.graphicsQuality;
     this.config = { ...this.config, ...partial };
     if (this.config.role === 'seeker') {
       this.config.cameraMode = 'first';
+    }
+    if (partial.graphicsQuality && partial.graphicsQuality !== prevQuality) {
+      this.applyGraphicsQuality(partial.graphicsQuality);
     }
     if (partial.mapId && partial.mapId !== prevMap && (this.gameState === 'SETUP' || this.gameState === 'WELCOME')) {
       this.world = createWorld(this.config.mapId, this.progress);
@@ -857,6 +1117,7 @@ export class VoxelEngine {
   }
 
   public setGameState(next: GameState): void {
+    const prev = this.gameState;
     this.gameState = next;
     this.clearKeys();
     this.touchMove.x = 0;
@@ -865,6 +1126,24 @@ export class VoxelEngine {
     this.pinchActive = false;
     this.lastPinchDist = 0;
     this.touchPointers.clear();
+
+    // Hide the 64x64 facility when viewing the isolated Locker podium (cuts Locker GPU load >95%)
+    const inLocker = next === 'LOCKER';
+    this.lockerGroup.visible = inLocker;
+    this.mapGroup.visible = !inLocker;
+    this.baseFloorMesh.visible = !inLocker;
+    this.ambientCowGroup.visible = !inLocker;
+    this.entityGroup.visible = !inLocker;
+    this.fxGroup.visible = !inLocker;
+    if (this.outdoorYardGroup) this.outdoorYardGroup.visible = !inLocker;
+
+    if (prev === 'EDITOR' && next !== 'EDITOR') {
+      if (this.editorSyncTimer !== null) {
+        window.clearTimeout(this.editorSyncTimer);
+        this.editorSyncTimer = null;
+      }
+      this.dirtyEditorChunks.clear();
+    }
     if (next !== 'PLAYING') {
       this.exitPointerLock();
       this.fovMesh.visible = false;
@@ -875,8 +1154,15 @@ export class VoxelEngine {
     }
     if (next === 'WELCOME' || next === 'SETUP') {
       this.desiredBgMapId = this.config.mapId;
-      this.world = createWorld(this.config.mapId, this.progress);
-      this.rebuildAllChunks();
+      const alreadyLoaded =
+        (prev === 'WELCOME' || prev === 'SETUP' || prev === 'LOCKER') &&
+        this.world &&
+        this.world.mapId === this.config.mapId &&
+        this.chunkGrid[0][0] !== null;
+      if (!alreadyLoaded) {
+        this.world = createWorld(this.config.mapId, this.progress);
+        this.rebuildAllChunks();
+      }
       this.clearEntityVisuals();
     } else if (next === 'EDITOR') {
       this.thumbnailCaptureToken++;
@@ -889,6 +1175,7 @@ export class VoxelEngine {
       this.editorTargetX = GRID / 2;
       this.editorTargetZ = GRID / 2;
       this.editorZoom = 1.0;
+      this.lastEditorHoverCoord = '';
       this.callbacks.onEditorValidation(
         validateMapConnectivity(
           this.progress.customMap.tiles,
@@ -904,6 +1191,9 @@ export class VoxelEngine {
       this.thumbnailCaptureToken++;
       this.fovMesh.visible = true;
       this.syncPlayerVisibility();
+      this.emitHudSnapshot();
+    } else if (next === 'PAUSED') {
+      this.emitHudSnapshot();
     }
   }
 
@@ -1034,7 +1324,7 @@ export class VoxelEngine {
     }
     if (ctxAct.type === 'exit') exitVessel(this.world, pl);
     else if (ctxAct.type === 'hide' && ctxAct.vessel) tryEnterVessel(this.world, this.config, pl, ctxAct.vessel);
-    else if (ctxAct.type === 'valve' && ctxAct.valve) tryPullValve(this.world, pl, ctxAct.valve);
+    else if (ctxAct.type === 'valve' && ctxAct.valve) tryPullValve(this.world, pl, ctxAct.valve, this.config);
     else if (ctxAct.type === 'knock' && ctxAct.vessel) tryKnockVessel(this.world, this.config, pl, ctxAct.vessel);
     else if (ctxAct.type === 'controller' && ctxAct.controller) {
       tryTriggerController(this.world, this.config, pl, ctxAct.controller);
@@ -1053,6 +1343,199 @@ export class VoxelEngine {
     if (!pl || pl.eliminated) return;
     if (triggerHiderStun(this.world, this.config, pl)) {
       this.emitHudSnapshot();
+    }
+  }
+
+  public triggerPerk(): void {
+    if (this.gameState !== 'PLAYING' || !this.world) return;
+    const pl = getPlayerEntity(this.world, this.config);
+    if (!pl || pl.eliminated) return;
+    if (triggerActivePerk(this.world, this.config, pl)) {
+      this.emitHudSnapshot();
+    }
+  }
+
+  public setEditorSpawnTool(role: Role | null): void {
+    this.editorSpawnTool = role;
+    if (role) this.editorFloor = 0;
+  }
+
+  public jumpEditorCameraTo(tx: number, tz: number): void {
+    this.editorTargetX = Math.max(4, Math.min(GRID - 4, tx + 0.5));
+    this.editorTargetZ = Math.max(4, Math.min(GRID - 4, tz + 0.5));
+  }
+
+  public getEditorCameraFocus(): { tx: number; tz: number } {
+    return { tx: this.editorTargetX, tz: this.editorTargetZ };
+  }
+
+  public placeEditorSpawn(role: Role, tx: number, tz: number): boolean {
+    if (tx <= 2 || tz <= 2 || tx >= GRID - 3 || tz >= GRID - 3) return false;
+    const cm = this.progress.customMap;
+    // Ensure 3x3 walkable pad around the new spawn so characters never spawn stuck inside solid machinery
+    for (let dz = -1; dz <= 1; dz++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        const nx = tx + dx;
+        const nz = tz + dz;
+        if (isSolidTile(cm.tiles[nz][nx]) || isWaterDeep(cm.tiles[nz][nx])) {
+          cm.tiles[nz][nx] = TileType.FLOOR;
+        }
+      }
+    }
+    if (role === 'seeker') {
+      cm.seekerSpawn = { x: tx + 0.5, z: tz + 0.5 };
+    } else {
+      cm.hiderSpawn = { x: tx + 0.5, z: tz + 0.5 };
+    }
+    this.invalidateCustomMapThumbnail();
+    this.world = createWorld('custom', this.progress);
+    this.rebuildChunkAndNeighbors(tx, tz);
+    SFX.paint(false);
+    this.callbacks.onEditorValidation(validateMapConnectivity(cm.tiles, cm.seekerSpawn, cm.hiderSpawn));
+    return true;
+  }
+
+  public applyEditorAtTile(tx: number, tz: number, payload: EditorDragPayload): boolean {
+    if (payload.kind === 'spawn') {
+      return this.placeEditorSpawn(payload.role, tx, tz);
+    }
+    const prevFloor = this.editorFloor;
+    const prevBrush = this.editorBrush;
+    const prevUpper = this.editorUpperBrush;
+    const prevSpawn = this.editorSpawnTool;
+
+    this.editorSpawnTool = null;
+    if (payload.kind === 'ground') {
+      this.editorFloor = 0;
+      this.editorBrush = payload.tile;
+    } else {
+      this.editorFloor = 1;
+      this.editorUpperBrush = payload.upperTile;
+    }
+    this.applyEditorBrush(tx, tz, false);
+    this.flushEditorWorldSync();
+
+    this.editorFloor = prevFloor;
+    this.editorBrush = prevBrush;
+    this.editorUpperBrush = prevUpper;
+    this.editorSpawnTool = prevSpawn;
+    return true;
+  }
+
+  public previewEditorDrag(
+    clientX: number,
+    clientY: number,
+    payload: EditorDragPayload | null,
+  ): { tx: number; tz: number } | null {
+    this.activeDragPayload = payload;
+    if (!payload || this.gameState !== 'EDITOR') {
+      return null;
+    }
+    const now = performance.now();
+    if (now - this.lastDragPreviewMs < 16 && this.hoverTile) {
+      return this.hoverTile;
+    }
+    this.lastDragPreviewMs = now;
+    const prevFloor = this.editorFloor;
+    this.editorFloor = payload.kind === 'upper' ? 1 : 0;
+    const hit = this.raycastTileFromClient(clientX, clientY);
+    this.editorFloor = prevFloor;
+    this.hoverTile = hit;
+    return hit;
+  }
+
+  public dropEditorDrag(clientX: number, clientY: number, payload: EditorDragPayload): boolean {
+    const prevFloor = this.editorFloor;
+    this.editorFloor = payload.kind === 'upper' ? 1 : 0;
+    const hit = this.raycastTileFromClient(clientX, clientY);
+    this.editorFloor = prevFloor;
+    this.activeDragPayload = null;
+    if (!hit || this.gameState !== 'EDITOR') return false;
+    this.hoverTile = hit;
+    return this.applyEditorAtTile(hit.tx, hit.tz, payload);
+  }
+
+  public loadCustomBlueprint(bp: MapBlueprint): void {
+    this.progress.customMap = cloneBlueprint(bp);
+    this.invalidateCustomMapThumbnail();
+    this.world = createWorld('custom', this.progress);
+    this.rebuildAllChunks();
+    this.callbacks.onEditorValidation(
+      validateMapConnectivity(
+        this.progress.customMap.tiles,
+        this.progress.customMap.seekerSpawn,
+        this.progress.customMap.hiderSpawn,
+      ),
+    );
+  }
+
+  public drawEditorOverview(
+    canvas: HTMLCanvasElement,
+    hoverTile?: { tx: number; tz: number } | null,
+  ): void {
+    if (!this.world) return;
+    if (this.minimapDirty) this.updateMinimapCache();
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const cw = canvas.width;
+    const ch = canvas.height;
+    ctx.clearRect(0, 0, cw, ch);
+    ctx.fillStyle = '#0c1218';
+    ctx.fillRect(0, 0, cw, ch);
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(this.minimapCacheCanvas, 0, 0, GRID, GRID, 0, 0, cw, ch);
+
+    // Subtle 8-tile engineering grid overlay
+    ctx.strokeStyle = 'rgba(255,255,255,0.07)';
+    ctx.lineWidth = 1;
+    for (let i = 8; i < GRID; i += 8) {
+      const p = (i / GRID) * cw;
+      ctx.beginPath();
+      ctx.moveTo(p, 0);
+      ctx.lineTo(p, ch);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(0, p);
+      ctx.lineTo(cw, p);
+      ctx.stroke();
+    }
+
+    const toPxX = (wx: number) => (wx / GRID) * cw;
+    const toPxZ = (wz: number) => (wz / GRID) * ch;
+
+    // Seeker & Hider spawn beacons
+    const spS = this.progress.customMap.seekerSpawn;
+    const spH = this.progress.customMap.hiderSpawn;
+    ctx.fillStyle = '#ff4d4f';
+    ctx.beginPath();
+    ctx.arc(toPxX(spS.x), toPxZ(spS.z), 4.6, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#ffd6d6';
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+
+    ctx.fillStyle = '#39e58c';
+    ctx.beginPath();
+    ctx.arc(toPxX(spH.x), toPxZ(spH.z), 4.6, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#d4fff0';
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+
+    // Camera viewport center crosshair
+    const fx = toPxX(this.editorTargetX);
+    const fz = toPxZ(this.editorTargetZ);
+    const boxR = Math.max(8, 16 * this.editorZoom);
+    ctx.strokeStyle = 'rgba(245,166,35,0.85)';
+    ctx.lineWidth = 1.25;
+    ctx.strokeRect(fx - boxR, fz - boxR, boxR * 2, boxR * 2);
+
+    // Hover / drop preview cursor
+    const ht = hoverTile || this.hoverTile;
+    if (ht) {
+      ctx.strokeStyle = '#5ce1e6';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(toPxX(ht.tx), toPxZ(ht.tz), cw / GRID + 1, ch / GRID + 1);
     }
   }
 
@@ -1122,16 +1605,24 @@ export class VoxelEngine {
 
   private disposeObject(root: THREE.Object3D): void {
     root.traverse((obj) => {
+      if ((obj as THREE.InstancedMesh).isInstancedMesh) {
+        (obj as THREE.InstancedMesh).dispose();
+      }
       const mesh = obj as THREE.Mesh;
-      if (mesh.geometry && mesh.geometry.type !== 'BoxGeometry' && !this.protectedGeos.has(mesh.geometry)) {
+      if (
+        mesh.geometry &&
+        !mesh.geometry.userData?.shared &&
+        mesh.geometry.type !== 'BoxGeometry' &&
+        !this.protectedGeos.has(mesh.geometry)
+      ) {
         mesh.geometry.dispose();
       }
       if (mesh.material) {
         if (Array.isArray(mesh.material)) {
           mesh.material.forEach((m) => {
-            if (!this.protectedMaterials.has(m)) m.dispose();
+            if (!m.userData?.shared && !this.protectedMaterials.has(m)) m.dispose();
           });
-        } else if (!this.protectedMaterials.has(mesh.material)) {
+        } else if (!mesh.material.userData?.shared && !this.protectedMaterials.has(mesh.material)) {
           mesh.material.dispose();
         }
       }
@@ -1295,10 +1786,12 @@ export class VoxelEngine {
     }
 
     const yard = buildOutdoorYard(this.tex, envTheme);
+    batchStaticUnitBoxes(yard.group, [], [yard.clouds, ...yard.turbines, ...yard.flares]);
     this.outdoorYardGroup = yard.group;
     this.cloudsGroup = yard.clouds;
     this.turbineRotors = yard.turbines;
     this.flareMeshes = yard.flares;
+    yard.group.visible = this.gameState !== 'LOCKER';
     this.scene.add(yard.group);
   }
 
@@ -1378,11 +1871,14 @@ export class VoxelEngine {
     );
     group.add(staticLayer.group);
 
-    // 2. Chunk-local instanced tiles (Cryo racks, Conveyors, Spawn Pads) + interactive composite rigs
+    // 2. Chunk-local instanced tiles (Cryo racks, Conveyors, Spawn Pads, Vent Pads, Heat Auras, CIP Nozzles) + interactive composite rigs
     const cryoCoords: Array<[number, number]> = [];
     const controlCoords: Array<[number, number]> = [];
     const scatterCoords: Array<[number, number]> = [];
     const conveyorCoords: Array<[number, number, number]> = [];
+    const ventPadCoords: Array<[number, number]> = [];
+    const heatAuraCoords: Array<[number, number]> = [];
+    const nozzleCoords: Array<[number, number]> = [];
     const pipeMats =
       w.style === 'ammonia'
         ? this.pipeBridgeMatsAmmonia
@@ -1412,54 +1908,39 @@ export class VoxelEngine {
           const bridge = buildPipeBridgeRig(x, z, w.tiles, w.style, pipeMats);
           group.add(bridge);
         } else if (t === TileType.STEAM_VENT) {
-          const ventPad = new THREE.Mesh(this.sharedTileGeo, this.sharedVentFloorMat);
-          ventPad.position.set(x + 0.5, 0.012, z + 0.5);
-          ventPad.receiveShadow = true;
-          group.add(ventPad);
+          ventPadCoords.push([x, z]);
 
-          const steamCloud = new THREE.Mesh(new THREE.BoxGeometry(0.86, 2.2, 0.86), this.sharedSteamMat);
+          const steamCloud = new THREE.Mesh(this.sharedSteamGeo, this.sharedSteamMat);
           steamCloud.position.set(x + 0.5, 1.15, z + 0.5);
           steamCloud.visible = false;
           group.add(steamCloud);
           dynamicFloors.push({ steamMesh: steamCloud, tx: x, tz: z, floor: 0, type: t });
         } else if (t === TileType.VALVE) {
-          const steamCloud = new THREE.Mesh(new THREE.BoxGeometry(0.86, 2.2, 0.86), this.sharedValveSteamMat);
+          const steamCloud = new THREE.Mesh(this.sharedSteamGeo, this.sharedValveSteamMat);
           steamCloud.position.set(x + 0.5, 1.15, z + 0.5);
           steamCloud.visible = false;
           group.add(steamCloud);
           dynamicFloors.push({ steamMesh: steamCloud, tx: x, tz: z, floor: 0, type: t });
         } else if (t === TileType.CIP_ZONE) {
-          const cipMat = new THREE.MeshStandardMaterial({
-            map: this.tex.floorCipDry,
-            roughness: 0.72,
-            metalness: 0.2,
-            polygonOffset: true,
-            polygonOffsetFactor: -1,
-          });
-          const cipPad = new THREE.Mesh(this.sharedTileGeo, cipMat);
+          const cipPad = new THREE.Mesh(this.sharedTileGeo, this.sharedCipDryMat);
           cipPad.position.set(x + 0.5, 0.012, z + 0.5);
           cipPad.receiveShadow = true;
           group.add(cipPad);
 
-          const nozzle = new THREE.Mesh(new THREE.BoxGeometry(0.35, 0.14, 0.35), this.sharedNozzleMat);
-          nozzle.position.set(x + 0.5, 2.55, z + 0.5);
-          group.add(nozzle);
+          nozzleCoords.push([x, z]);
 
-          const mist = new THREE.Mesh(new THREE.BoxGeometry(0.94, 2.45, 0.94), this.sharedCipMistMat);
+          const mist = new THREE.Mesh(this.sharedCipMistGeo, this.sharedCipMistMat);
           mist.position.set(x + 0.5, 1.24, z + 0.5);
           mist.visible = false;
           group.add(mist);
-          dynamicFloors.push({ mat: cipMat, cipMistMesh: mist, tx: x, tz: z, floor: 0, type: t });
+          dynamicFloors.push({ padMesh: cipPad, cipMistMesh: mist, tx: x, tz: z, floor: 0, type: t });
         }
 
         // Passive 1-tile Reactor / Cracker Furnace THERMAL MASK heat aura pad
         if (!isSolidTile(t) && !isWaterShallow(t)) {
           const nearHeat = w.heatSources.some((r) => Math.abs(r.x - x) <= 1 && Math.abs(r.z - z) <= 1);
           if (nearHeat) {
-            const aura = new THREE.Mesh(this.sharedTileGeo, this.sharedAuraMat);
-            aura.position.set(x + 0.5, 0.022, z + 0.5);
-            group.add(aura);
-            dynamicFloors.push({ auraMesh: aura, tx: x, tz: z, floor: 0, type: t });
+            heatAuraCoords.push([x, z]);
           }
         }
 
@@ -1509,7 +1990,7 @@ export class VoxelEngine {
             equipRigs.push(uRig);
           }
           if (ut === UpperTileType.UPPER_VALVE) {
-            const steamCloud = new THREE.Mesh(new THREE.BoxGeometry(0.86, 2.1, 0.86), this.sharedValveSteamMat);
+            const steamCloud = new THREE.Mesh(this.sharedUpperSteamGeo, this.sharedValveSteamMat);
             steamCloud.position.set(x + 0.5, FLOOR_HEIGHT + 1.12, z + 0.5);
             steamCloud.visible = false;
             group.add(steamCloud);
@@ -1548,6 +2029,46 @@ export class VoxelEngine {
       group.add(beltInst);
     }
 
+    if (ventPadCoords.length > 0) {
+      const ventInst = new THREE.InstancedMesh(this.sharedTileGeo, this.sharedVentFloorMat, ventPadCoords.length);
+      ventInst.receiveShadow = true;
+      ventPadCoords.forEach(([vx, vz], idx) => {
+        _dummyObj.rotation.set(0, 0, 0);
+        _dummyObj.scale.set(1, 1, 1);
+        _dummyObj.position.set(vx + 0.5, 0.012, vz + 0.5);
+        _dummyObj.updateMatrix();
+        ventInst.setMatrixAt(idx, _dummyObj.matrix);
+      });
+      ventInst.computeBoundingSphere();
+      group.add(ventInst);
+    }
+
+    if (heatAuraCoords.length > 0) {
+      const auraInst = new THREE.InstancedMesh(this.sharedTileGeo, this.sharedAuraMat, heatAuraCoords.length);
+      heatAuraCoords.forEach(([ax, az], idx) => {
+        _dummyObj.rotation.set(0, 0, 0);
+        _dummyObj.scale.set(1, 1, 1);
+        _dummyObj.position.set(ax + 0.5, 0.022, az + 0.5);
+        _dummyObj.updateMatrix();
+        auraInst.setMatrixAt(idx, _dummyObj.matrix);
+      });
+      auraInst.computeBoundingSphere();
+      group.add(auraInst);
+    }
+
+    if (nozzleCoords.length > 0) {
+      const nozInst = new THREE.InstancedMesh(this.sharedNozzleGeo, this.sharedNozzleMat, nozzleCoords.length);
+      nozzleCoords.forEach(([nx, nz], idx) => {
+        _dummyObj.rotation.set(0, 0, 0);
+        _dummyObj.scale.set(1, 1, 1);
+        _dummyObj.position.set(nx + 0.5, 2.55, nz + 0.5);
+        _dummyObj.updateMatrix();
+        nozInst.setMatrixAt(idx, _dummyObj.matrix);
+      });
+      nozInst.computeBoundingSphere();
+      group.add(nozInst);
+    }
+
     const addSpawnInst = (coords: Array<[number, number]>, mat: THREE.MeshStandardMaterial) => {
       if (coords.length === 0) return;
       const inst = new THREE.InstancedMesh(this.sharedTileGeo, mat, coords.length);
@@ -1564,6 +2085,9 @@ export class VoxelEngine {
     };
     addSpawnInst(controlCoords, this.sharedControlMat);
     addSpawnInst(scatterCoords, this.sharedScatterMat);
+
+    // 3. Batch all static UNIT_BOX sub-meshes (equipment rigs, pipe bridges, upper fixtures) into chunk-local InstancedMeshes!
+    batchStaticUnitBoxes(group, equipRigs);
 
     this.mapGroup.add(group);
     this.chunkGrid[cz][cx] = { cx, cz, group, equipRigs, dynamicFloors, vesselBadges };
@@ -1800,6 +2324,43 @@ export class VoxelEngine {
       ctx.restore();
     }
 
+    // Dynamic Shift Event: Toxic Gas Leak zone overlay
+    if (w.shiftEvent.type === 'toxic_gas' && w.shiftEvent.phase !== 'idle') {
+      const gx = toPxX(w.shiftEvent.centerX);
+      const gz = toPxZ(w.shiftEvent.centerZ);
+      const gr = Math.max(4, w.shiftEvent.radius * scale);
+      ctx.save();
+      if (w.shiftEvent.phase === 'active') {
+        ctx.fillStyle = 'rgba(163, 230, 53, 0.24)';
+        ctx.beginPath();
+        ctx.arc(gx, gz, gr, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.setLineDash([4, 3]);
+      }
+      ctx.strokeStyle = '#a3e635';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(gx, gz, gr, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Active Decoy Flares
+    for (const fl of w.decoyFlares) {
+      const fx = toPxX(fl.x);
+      const fz = toPxZ(fl.z);
+      ctx.save();
+      ctx.fillStyle = '#ff6b35';
+      ctx.beginPath();
+      ctx.arc(fx, fz, 3.8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#fde68a';
+      ctx.lineWidth = 1.3;
+      ctx.stroke();
+      ctx.restore();
+    }
+
     // Allies (in Hider mode) or Revealed / Final-30s Endgame Pinged Hiders (in Seeker mode)
     const endgamePingActive = this.config.role === 'seeker' && w.endgameRevealTimer > 0;
     const pulseWave = 0.5 + 0.5 * Math.sin(this.simTime * 11.0);
@@ -1941,10 +2502,21 @@ export class VoxelEngine {
   }
 
   private updateSunShadowFocus(fx: number, fz: number): void {
-    const sx = Math.round(fx);
-    const sz = Math.round(fz);
+    const snap = GRAPHICS_PRESETS[this.graphicsQuality].shadowSnapMeters;
+    const sx = Math.round(fx / snap) * snap;
+    const sz = Math.round(fz / snap) * snap;
+    if (sx === this.lastSunSnapX && sz === this.lastSunSnapZ) return;
+    this.lastSunSnapX = sx;
+    this.lastSunSnapZ = sz;
     this.sunLight.target.position.set(sx, 0, sz);
     this.sunLight.position.set(sx + this.sunOffset[0], this.sunOffset[1], sz + this.sunOffset[2]);
+  }
+
+  private setCameraFov(nextFov: number): void {
+    if (Math.abs(this.camera.fov - nextFov) > 0.01) {
+      this.camera.fov = nextFov;
+      this.camera.updateProjectionMatrix();
+    }
   }
 
   private updateCamera(dt: number): void {
@@ -1959,8 +2531,7 @@ export class VoxelEngine {
       this.camera.position.copy(this.camPosCur);
       this.camera.lookAt(this.camLookCur);
       this.currentFov = THREE.MathUtils.damp(this.currentFov, 42, 8, dt);
-      this.camera.fov = this.currentFov;
-      this.camera.updateProjectionMatrix();
+      this.setCameraFov(this.currentFov);
       this.updateSunShadowFocus(-38, -38);
       return;
     }
@@ -1983,8 +2554,7 @@ export class VoxelEngine {
       this.camera.position.copy(this.camPosCur);
       this.camera.lookAt(this.camLookCur);
       this.currentFov = THREE.MathUtils.damp(this.currentFov, 54, 6, dt);
-      this.camera.fov = this.currentFov;
-      this.camera.updateProjectionMatrix();
+      this.setCameraFov(this.currentFov);
       this.updateSunShadowFocus(cx, cz);
       return;
     }
@@ -2002,8 +2572,7 @@ export class VoxelEngine {
       this.camera.position.copy(this.camPosCur);
       this.camera.lookAt(this.camLookCur);
       this.currentFov = THREE.MathUtils.damp(this.currentFov, 48, 6, dt);
-      this.camera.fov = this.currentFov;
-      this.camera.updateProjectionMatrix();
+      this.setCameraFov(this.currentFov);
       this.updateSunShadowFocus(cx, cz);
       return;
     }
@@ -2043,8 +2612,7 @@ export class VoxelEngine {
       this.camera.position.copy(this.camPosCur);
       this.camera.lookAt(this.camLookCur);
       this.currentFov = THREE.MathUtils.damp(this.currentFov, 46, 8, dt);
-      this.camera.fov = this.currentFov;
-      this.camera.updateProjectionMatrix();
+      this.setCameraFov(this.currentFov);
       this.updateSunShadowFocus(this.editorTargetX, this.editorTargetZ);
       return;
     }
@@ -2075,8 +2643,7 @@ export class VoxelEngine {
 
       const targetFov = (this.keys.sprint && pl.stamina > 5 && pl.walkAnim > 0) || pl.adrenalineTimer > 0 ? 82 : 74;
       this.currentFov = THREE.MathUtils.damp(this.currentFov, targetFov, 9, dt);
-      this.camera.fov = this.currentFov;
-      this.camera.updateProjectionMatrix();
+      this.setCameraFov(this.currentFov);
       return;
     }
 
@@ -2134,8 +2701,7 @@ export class VoxelEngine {
     this.camera.position.set(this.camPosCur.x + shakeX * 0.6, this.camPosCur.y + shakeY * 0.6, this.camPosCur.z);
     this.camera.lookAt(this.camLookCur);
     this.currentFov = THREE.MathUtils.damp(this.currentFov, 64, 8, dt);
-    this.camera.fov = this.currentFov;
-    this.camera.updateProjectionMatrix();
+    this.setCameraFov(this.currentFov);
   }
 
   private sync3DSceneVisuals(dt: number): void {
@@ -2155,23 +2721,26 @@ export class VoxelEngine {
     this.chunkSharedMats.pondWater.emissiveIntensity = 0.3 + 0.1 * Math.sin(this.simTime * 1.9 + 0.8);
     this.sharedAuraMat.opacity = 0.13 + 0.06 * Math.sin(this.simTime * 3.8);
 
-    // 2. Locker avatar gentle animation
-    if (this.gameState === 'LOCKER' && this.lockerAvatar) {
-      if (this.lockerAutoSpin) this.lockerYaw += dt * 0.7;
-      this.lockerAvatar.group.rotation.y = this.lockerYaw;
-      const sw = Math.sin(this.simTime * 4.5) * 0.42;
-      this.lockerAvatar.leftArm.rotation.x = sw;
-      this.lockerAvatar.rightArm.rotation.x = -sw;
-      this.lockerAvatar.leftLeg.rotation.x = -sw;
-      this.lockerAvatar.rightLeg.rotation.x = sw;
+    // 2. Locker avatar gentle animation (early-out when in Locker — plant scene is hidden!)
+    if (this.gameState === 'LOCKER') {
+      if (this.lockerAvatar) {
+        if (this.lockerAutoSpin) this.lockerYaw += dt * 0.7;
+        this.lockerAvatar.group.rotation.y = this.lockerYaw;
+        const sw = Math.sin(this.simTime * 4.5) * 0.42;
+        this.lockerAvatar.leftArm.rotation.x = sw;
+        this.lockerAvatar.rightArm.rotation.x = -sw;
+        this.lockerAvatar.leftLeg.rotation.x = -sw;
+        this.lockerAvatar.rightLeg.rotation.x = sw;
+      }
+      return;
     }
 
     const camX = this.camera.position.x;
     const camZ = this.camera.position.z;
+    const qSpec = GRAPHICS_PRESETS[this.graphicsQuality];
 
-    // 3. Dynamic Floor Hazards (Steam Vents, Valves, CIP mist & wet epoxy)
+    // 3. Dynamic Floor Hazards (Steam Vents, Valves, CIP mist & wet epoxy via shared material swap)
     for (const fv of this.dynamicFloors) {
-      if (fv.auraMesh) continue; // Shimmer already handled globally via sharedAuraMat
       if (fv.type === TileType.STEAM_VENT && fv.steamMesh) {
         const v = getVentAt(w, fv.tx, fv.tz);
         fv.steamMesh.visible = !!(v && v.active);
@@ -2183,25 +2752,24 @@ export class VoxelEngine {
         const vl = getValveAt(w, fv.tx, fv.tz, fv.floor);
         fv.steamMesh.visible = !!(vl && vl.activeTimer > 0);
       }
-      if (fv.type === TileType.CIP_ZONE && fv.mat) {
+      if (fv.type === TileType.CIP_ZONE && fv.padMesh) {
         const c = getCipAt(w, fv.tx, fv.tz);
         if (fv.cipMistMesh) fv.cipMistMesh.visible = !!(c && c.active);
         const wet = !!(c && (c.active || c.wetTimer > 0));
-        const desiredTex = wet ? this.tex.floorCipWet : this.tex.floorCipDry;
-        if (fv.mat.map !== desiredTex) {
-          fv.mat.map = desiredTex;
-          fv.mat.roughness = wet ? 0.14 : 0.72;
-          fv.mat.needsUpdate = true;
+        const desiredMat = wet ? this.sharedCipWetMat : this.sharedCipDryMat;
+        if (fv.padMesh.material !== desiredMat) {
+          fv.padMesh.material = desiredMat;
         }
       }
     }
 
-    // 4. Equipment Animations, Wind Socks & Vessel Status Badges (distance-culled for 128x128 speed)
+    // 4. Equipment Animations, Wind Socks & Vessel Status Badges (distance-culled by Quality preset)
+    const animCullDistSq = qSpec.animCullDistSq;
     for (const rig of this.equipRigs) {
       const dx = rig.x - camX;
       const dz = rig.z - camZ;
       const distSq = dx * dx + dz * dz;
-      const nearby = distSq < 3600; // within 60 blocks of camera
+      const nearby = distSq < animCullDistSq;
 
       if (nearby) {
         if (rig.beaconMat && rig.type !== TileType.CONTROLLER) {
@@ -2313,9 +2881,9 @@ export class VoxelEngine {
           }
           const vsp = this.vesselBadges.get(`${vessel.x},${vessel.z}`);
           if (vsp) {
+            let vBadgeArgs: [string, string, string, string, number?] | null = null;
             if (isColdVessel(vessel.type) && vessel.defrostTimer > 0) {
-              vsp.material.map = getBadgeTexture(`DEFROST ${Math.ceil(vessel.defrostTimer)}s`, '#261812', '#ff7a33', '#ffbe99');
-              vsp.visible = true;
+              vBadgeArgs = [`DEFROST ${Math.ceil(vessel.defrostTimer)}s`, '#261812', '#ff7a33', '#ffbe99'];
             } else if (
               vessel.occupant &&
               (vessel.occupant.isPlayer ||
@@ -2323,15 +2891,23 @@ export class VoxelEngine {
                 this.config.role === 'hider')
             ) {
               if (vessel.occupant.thermalRevealTimer > 0) {
-                vsp.material.map = getBadgeTexture('THERMAL!', '#4a1114', '#ff4d4f', '#ffd6d6');
+                vBadgeArgs = ['THERMAL!', '#4a1114', '#ff4d4f', '#ffd6d6'];
               } else if (isColdVessel(vessel.type) && vessel.occupant.isPlayer) {
                 const lim = getColdVesselLimits(vessel.type);
-                vsp.material.map = getBadgeTexture('SHIVERING', '#102330', '#5ce1e6', '#d6fbff', vessel.occupant.shiverMeter / lim.shiverLimit);
+                const frac = Math.round((vessel.occupant.shiverMeter / lim.shiverLimit) * 20) / 20;
+                vBadgeArgs = ['SHIVERING', '#102330', '#5ce1e6', '#d6fbff', frac];
               } else if (!vessel.occupant.isPlayer && this.config.role === 'hider') {
-                vsp.material.map = getBadgeTexture('ALLY HIDING', '#11241c', '#39e58c', '#c4ffe0');
+                vBadgeArgs = ['ALLY HIDING', '#11241c', '#39e58c', '#c4ffe0'];
               } else {
                 const mask = vessel.type === TileType.REACTOR;
-                vsp.material.map = getBadgeTexture(mask ? 'THERMAL MASK' : 'CONCEALED', '#11241c', '#39e58c', '#c4ffe0');
+                vBadgeArgs = [mask ? 'THERMAL MASK' : 'CONCEALED', '#11241c', '#39e58c', '#c4ffe0'];
+              }
+            }
+            if (vBadgeArgs) {
+              const bKey = `${vBadgeArgs[0]}|${vBadgeArgs[1]}|${vBadgeArgs[2]}|${vBadgeArgs[4] ?? -1}`;
+              if (vsp.userData.badgeKey !== bKey) {
+                vsp.userData.badgeKey = bKey;
+                vsp.material.map = getBadgeTexture(vBadgeArgs[0], vBadgeArgs[1], vBadgeArgs[2], vBadgeArgs[3], vBadgeArgs[4]);
               }
               vsp.visible = true;
             } else {
@@ -2417,19 +2993,27 @@ export class VoxelEngine {
       cow.rig.group.rotation.y = cow.yaw;
     }
 
-    // 5. Update Always-Visible Seeker FOV Floor Cone Mesh (tracks Seeker floor elevation!)
+    // 5. Update Always-Visible Seeker FOV Floor Cone Mesh (Zero-GC dynamic BufferAttribute in-place!)
     if ((this.gameState === 'PLAYING' || this.gameState === 'PAUSED') && w.fovPoly.length > 2 && w.seeker) {
-      const verts: number[] = [];
       const p0 = w.fovPoly[0];
-      for (let i = 1; i < w.fovPoly.length - 1; i++) {
+      const triCount = Math.min(MAX_FOV_TRIANGLES, w.fovPoly.length - 2);
+      const arr = this.fovPositions;
+      let o = 0;
+      for (let i = 1; i <= triCount; i++) {
         const p1 = w.fovPoly[i];
         const p2 = w.fovPoly[i + 1];
-        verts.push(p0.x, 0, p0.z, p1.x, 0, p1.z, p2.x, 0, p2.z);
+        arr[o++] = p0.x;
+        arr[o++] = 0;
+        arr[o++] = p0.z;
+        arr[o++] = p1.x;
+        arr[o++] = 0;
+        arr[o++] = p1.z;
+        arr[o++] = p2.x;
+        arr[o++] = 0;
+        arr[o++] = p2.z;
       }
-      this.fovMesh.geometry.dispose();
-      const g = new THREE.BufferGeometry();
-      g.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
-      this.fovMesh.geometry = g;
+      this.fovMesh.geometry.setDrawRange(0, triCount * 3);
+      this.fovPosAttr.needsUpdate = true;
       this.fovMesh.position.y = w.seeker.y + 0.045;
       const fovMat = this.fovMesh.material as THREE.MeshBasicMaterial;
       const seekerStunned = w.seeker.stunTimer > 0;
@@ -2456,9 +3040,10 @@ export class VoxelEngine {
     }
 
     // 6. Articulated Minecraft Entities (with 3D jumping, stair elevation & wading animation!)
-    const allEnts: Entity[] = [];
+    const allEnts = this.scratchAllEnts;
+    allEnts.length = 0;
     if (w.seeker) allEnts.push(w.seeker);
-    allEnts.push(...w.hiders);
+    for (let i = 0; i < w.hiders.length; i++) allEnts.push(w.hiders[i]);
 
     for (const ent of allEnts) {
       const vis = this.entityVisuals.get(ent.id);
@@ -2570,7 +3155,11 @@ export class VoxelEngine {
       }
 
       if (badge) {
-        vis.badgeMat.map = getBadgeTexture(badge[0], badge[1], badge[2], badge[3]);
+        const bKey = `${badge[0]}|${badge[1]}|${badge[2]}`;
+        if (vis.badgeSprite.userData.badgeKey !== bKey) {
+          vis.badgeSprite.userData.badgeKey = bKey;
+          vis.badgeMat.map = getBadgeTexture(badge[0], badge[1], badge[2], badge[3]);
+        }
         vis.badgeSprite.position.set(ent.x, ent.y + 2.15, ent.z);
         vis.badgeSprite.visible = true;
       } else {
@@ -2623,8 +3212,8 @@ export class VoxelEngine {
       this.pulseDomeMesh.visible = false;
     }
 
-    // 9. Pooled 3D Voxel Particles (zero GC)
-    const pCount = Math.min(240, w.particles.length);
+    // 9. Pooled 3D Voxel Particles (zero GC, capped by Quality preset)
+    const pCount = Math.min(qSpec.maxParticles, w.particles.length);
     this.particleMesh.count = pCount;
     for (let i = 0; i < pCount; i++) {
       const pt = w.particles[i];
@@ -2642,8 +3231,9 @@ export class VoxelEngine {
       if (this.particleMesh.instanceColor) this.particleMesh.instanceColor.needsUpdate = true;
     }
 
-    // 10. Floating Feedback Sprites
-    const activeIds = new Set<number>();
+    // 10. Floating Feedback Sprites (reuses scratch Set)
+    const activeIds = this.scratchActiveFloaterIds;
+    activeIds.clear();
     for (const fl of w.floaters) {
       activeIds.add(fl.id);
       let sp = this.floaterSprites.get(fl.id);
@@ -2670,17 +3260,159 @@ export class VoxelEngine {
       }
     });
 
-    // 11. 2-Floor Level Editor 3D Placement Ghost
+    // 10b. Dynamic Shift Events 3D Atmosphere & Hazard Visuals
+    const ev = w.shiftEvent;
+    const prof = this.currentEnvTheme ? MAP_ENV_PROFILES[this.currentEnvTheme] : null;
+    const isPlayingOrPaused = this.gameState === 'PLAYING' || this.gameState === 'PAUSED';
+    const brownoutTarget =
+      isPlayingOrPaused && ev.type === 'power_brownout'
+        ? ev.phase === 'active'
+          ? 1.0
+          : ev.phase === 'warning'
+            ? 0.28 + 0.14 * Math.sin(this.simTime * 18)
+            : 0
+        : 0;
+    this.brownoutFade += (brownoutTarget - this.brownoutFade) * Math.min(1, dt * 4.5);
+
+    if (prof) {
+      const dim = 1 - this.brownoutFade * 0.72;
+      this.hemiLight.intensity = prof.hemiIntensity * dim;
+      this.sunLight.intensity = prof.sunIntensity * (1 - this.brownoutFade * 0.78);
+      this.rimLight.intensity = prof.rimIntensity * (1 - this.brownoutFade * 0.55);
+      if (this.scene.fog instanceof THREE.FogExp2) {
+        const steamBoost = isPlayingOrPaused && isSteamBlowoutActive(w) ? 0.0046 : 0;
+        const brownoutBoost = this.brownoutFade * 0.0125;
+        this.scene.fog.density = prof.fogDensity + steamBoost + brownoutBoost;
+        _tmpCol.setHex(prof.fogColor).lerp(_brownoutBgCol, this.brownoutFade * 0.82);
+        this.scene.fog.color.copy(_tmpCol);
+        if (this.scene.background instanceof THREE.Color) {
+          this.scene.background.copy(_tmpCol);
+        }
+      }
+    }
+
+    if (this.brownoutFade > 0.05 && w.seeker && isPlayingOrPaused) {
+      this.brownoutSeekerLight.intensity = this.brownoutFade * 4.2;
+      this.brownoutSeekerLight.position.set(w.seeker.x, w.seeker.y + 1.9, w.seeker.z);
+    } else {
+      this.brownoutSeekerLight.intensity = 0;
+    }
+
+    if (isPlayingOrPaused && ev.type === 'toxic_gas' && ev.phase !== 'idle') {
+      this.toxicGasGroup.visible = true;
+      this.toxicGasGroup.position.set(ev.centerX, 0, ev.centerZ);
+      const pulse = 1 + Math.sin(this.simTime * 5.2) * 0.03;
+      this.toxicGasRingMesh.scale.set(ev.radius * pulse, 1, ev.radius * pulse);
+      const rMat = this.toxicGasRingMesh.material as THREE.MeshBasicMaterial;
+      rMat.opacity = ev.phase === 'warning' ? 0.35 + 0.45 * Math.abs(Math.sin(this.simTime * 9)) : 0.74;
+      this.toxicGasCloudGroup.visible = ev.phase === 'active';
+      if (ev.phase === 'active') {
+        this.toxicGasCloudGroup.scale.set(ev.radius, ev.radius * 0.85, ev.radius);
+        this.toxicGasCloudGroup.rotation.y += dt * 0.28;
+      }
+    } else {
+      this.toxicGasGroup.visible = false;
+    }
+
+    // 10c. Active Decoy Flare 3D Meshes (reuses scratch Set)
+    const activeFlareIds = this.scratchActiveFlareIds;
+    activeFlareIds.clear();
+    for (const fl of w.decoyFlares) {
+      activeFlareIds.add(fl.id);
+      let fg = this.flareMeshes3D.get(fl.id);
+      if (!fg) {
+        fg = new THREE.Group();
+        const rod = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.08, 0.09, 0.36, 8),
+          new THREE.MeshStandardMaterial({ color: 0xef4444, emissive: 0xff5722, emissiveIntensity: 0.9, roughness: 0.3 }),
+        );
+        rod.position.y = 0.18;
+        fg.add(rod);
+        const core = new THREE.Mesh(
+          new THREE.SphereGeometry(0.18, 10, 8),
+          new THREE.MeshBasicMaterial({ color: 0xfde047 }),
+        );
+        core.position.y = 0.42;
+        core.name = 'flareCore';
+        fg.add(core);
+        const haloGeo = new THREE.RingGeometry(0.32, 0.48, 20);
+        haloGeo.rotateX(-Math.PI / 2);
+        const halo = new THREE.Mesh(
+          haloGeo,
+          new THREE.MeshBasicMaterial({ color: 0xff6b35, transparent: true, opacity: 0.72, side: THREE.DoubleSide, depthWrite: false }),
+        );
+        halo.position.y = 0.06;
+        halo.name = 'flareHalo';
+        fg.add(halo);
+        this.fxGroup.add(fg);
+        this.flareMeshes3D.set(fl.id, fg);
+      }
+      fg.position.set(fl.x, fl.y, fl.z);
+      const flicker = 0.85 + Math.sin(this.simTime * 24 + fl.id) * 0.25;
+      const coreObj = fg.getObjectByName('flareCore');
+      if (coreObj) coreObj.scale.setScalar(flicker);
+      const haloObj = fg.getObjectByName('flareHalo');
+      if (haloObj) {
+        const hs = 1 + Math.sin(this.simTime * 9 + fl.id) * 0.22;
+        haloObj.scale.set(hs, 1, hs);
+      }
+    }
+    this.flareMeshes3D.forEach((fg, id) => {
+      if (!activeFlareIds.has(id)) {
+        this.fxGroup.remove(fg);
+        this.disposeObject(fg);
+        this.flareMeshes3D.delete(id);
+      }
+    });
+
+    // 10d. Level Editor 3D Spawn Beacons
+    if (this.gameState === 'EDITOR') {
+      const spS = this.progress.customMap.seekerSpawn;
+      const spH = this.progress.customMap.hiderSpawn;
+      this.editorSpawnSeekerBeacon.visible = true;
+      this.editorSpawnHiderBeacon.visible = true;
+      this.editorSpawnSeekerBeacon.position.set(spS.x, 0, spS.z);
+      this.editorSpawnHiderBeacon.position.set(spH.x, 0, spH.z);
+      const bob = Math.sin(this.simTime * 3.8) * 0.16;
+      const orbS = this.editorSpawnSeekerBeacon.getObjectByName('beaconOrb');
+      if (orbS) {
+        orbS.position.y = 3.15 + bob;
+        orbS.rotation.y += dt * 1.9;
+      }
+      const orbH = this.editorSpawnHiderBeacon.getObjectByName('beaconOrb');
+      if (orbH) {
+        orbH.position.y = 3.15 - bob;
+        orbH.rotation.y -= dt * 1.9;
+      }
+    } else {
+      this.editorSpawnSeekerBeacon.visible = false;
+      this.editorSpawnHiderBeacon.visible = false;
+    }
+
+    // 11. 2-Floor Level Editor 3D Placement Ghost (supports active drag-and-drop & spawn tools)
     if (this.gameState === 'EDITOR' && this.hoverTile) {
       const { tx, tz } = this.hoverTile;
       this.editorGhost.visible = true;
-      if (this.editorFloor === 1) {
+      const dragP = this.activeDragPayload;
+      const activeSpawn = dragP?.kind === 'spawn' ? dragP.role : !dragP ? this.editorSpawnTool : null;
+      const activeFloor: 0 | 1 = dragP ? (dragP.kind === 'upper' ? 1 : 0) : this.editorFloor;
+      const activeGroundBrush = dragP?.kind === 'ground' ? dragP.tile : this.editorBrush;
+      const activeUpperBrush = dragP?.kind === 'upper' ? dragP.upperTile : this.editorUpperBrush;
+
+      if (activeSpawn) {
+        const blocked = tx <= 2 || tz <= 2 || tx >= GRID - 3 || tz >= GRID - 3;
+        this.editorGhost.scale.set(1.2, 3.0 / 1.8, 1.2);
+        this.editorGhost.position.set(tx + 0.5, 1.5, tz + 0.5);
+        (this.editorGhost.material as THREE.MeshStandardMaterial).color.setHex(
+          blocked ? 0xff4d4f : activeSpawn === 'seeker' ? 0xf5a623 : 0x39e58c,
+        );
+      } else if (activeFloor === 1) {
         const blocked =
-          this.editorUpperBrush !== UpperTileType.EMPTY && isTallThroughUpper(this.progress.customMap.tiles[tz][tx]);
+          activeUpperBrush !== UpperTileType.EMPTY && isTallThroughUpper(this.progress.customMap.tiles[tz][tx]);
         const h =
-          this.editorUpperBrush === UpperTileType.UPPER_CONTROLLER ||
-          this.editorUpperBrush === UpperTileType.UPPER_VALVE ||
-          this.editorUpperBrush === UpperTileType.UPPER_SIGN
+          activeUpperBrush === UpperTileType.UPPER_CONTROLLER ||
+          activeUpperBrush === UpperTileType.UPPER_VALVE ||
+          activeUpperBrush === UpperTileType.UPPER_SIGN
             ? 1.65
             : 0.24;
         this.editorGhost.scale.set(1, h / 1.8, 1);
@@ -2689,49 +3421,49 @@ export class VoxelEngine {
       } else {
         const locked =
           isSpawnProtected(tx, tz, this.progress.customMap.seekerSpawn, this.progress.customMap.hiderSpawn) &&
-          isSolidTile(this.editorBrush);
+          isSolidTile(activeGroundBrush);
         const isTowerBrush =
-          this.editorBrush === TileType.COLUMN_5F || this.editorBrush === TileType.COLUMN_10F;
+          activeGroundBrush === TileType.COLUMN_5F || activeGroundBrush === TileType.COLUMN_10F;
         const h =
-          this.editorBrush === TileType.COLUMN_10F
+          activeGroundBrush === TileType.COLUMN_10F
             ? 10 * FLOOR_HEIGHT
-            : this.editorBrush === TileType.COLUMN_5F
+            : activeGroundBrush === TileType.COLUMN_5F
               ? 5 * FLOOR_HEIGHT
-              : this.editorBrush === TileType.WIND_TURBINE
+              : activeGroundBrush === TileType.WIND_TURBINE
                 ? 15.5
-                : this.editorBrush === TileType.FLARE_STACK
+                : activeGroundBrush === TileType.FLARE_STACK
                   ? 10.6
-                  : this.editorBrush === TileType.COLUMN
+                  : activeGroundBrush === TileType.COLUMN
                     ? 5.0
-                    : this.editorBrush === TileType.ABSORBER || this.editorBrush === TileType.LIGHT_POST
+                    : activeGroundBrush === TileType.ABSORBER || activeGroundBrush === TileType.LIGHT_POST
                       ? 4.5
-                      : this.editorBrush === TileType.FURNACE
+                      : activeGroundBrush === TileType.FURNACE
                         ? 4.0
-                        : this.editorBrush === TileType.MIXER || this.editorBrush === TileType.WIND_SOCK
+                        : activeGroundBrush === TileType.MIXER || activeGroundBrush === TileType.WIND_SOCK
                           ? 3.8
-                          : this.editorBrush === TileType.CRYSTALLIZER || this.editorBrush === TileType.ELECTROLYZER
+                          : activeGroundBrush === TileType.CRYSTALLIZER || activeGroundBrush === TileType.ELECTROLYZER
                             ? 3.0
-                            : this.editorBrush === TileType.PIPE_BRIDGE
+                            : activeGroundBrush === TileType.PIPE_BRIDGE
                               ? 2.9
-                              : this.editorBrush === TileType.STAIR
+                              : activeGroundBrush === TileType.STAIR
                                 ? FLOOR_HEIGHT
-                                : this.editorBrush === TileType.PUMP ||
-                                    this.editorBrush === TileType.BOLLARD ||
-                                    this.editorBrush === TileType.FIRE_HYDRANT ||
-                                    this.editorBrush === TileType.FENCE ||
-                                    this.editorBrush === TileType.HAY_BALE ||
-                                    this.editorBrush === TileType.COFFEE_SACK ||
-                                    this.editorBrush === TileType.ROASTER_TRAY ||
-                                    this.editorBrush === TileType.SOLAR_PANEL ||
-                                    this.editorBrush === TileType.BARREL_PALLET ||
-                                    this.editorBrush === TileType.WELLHEAD_SKID ||
-                                    this.editorBrush === TileType.NOODLE_CRATE ||
-                                    this.editorBrush === TileType.SPICE_HOPPER ||
-                                    this.editorBrush === TileType.MILK_CHURN
+                                : activeGroundBrush === TileType.PUMP ||
+                                    activeGroundBrush === TileType.BOLLARD ||
+                                    activeGroundBrush === TileType.FIRE_HYDRANT ||
+                                    activeGroundBrush === TileType.FENCE ||
+                                    activeGroundBrush === TileType.HAY_BALE ||
+                                    activeGroundBrush === TileType.COFFEE_SACK ||
+                                    activeGroundBrush === TileType.ROASTER_TRAY ||
+                                    activeGroundBrush === TileType.SOLAR_PANEL ||
+                                    activeGroundBrush === TileType.BARREL_PALLET ||
+                                    activeGroundBrush === TileType.WELLHEAD_SKID ||
+                                    activeGroundBrush === TileType.NOODLE_CRATE ||
+                                    activeGroundBrush === TileType.SPICE_HOPPER ||
+                                    activeGroundBrush === TileType.MILK_CHURN
                                   ? 1.05
-                                  : this.editorBrush === TileType.INSTRUMENT
+                                  : activeGroundBrush === TileType.INSTRUMENT
                                     ? 1.4
-                                    : isSolidTile(this.editorBrush) && this.editorBrush !== TileType.POND_DEEP
+                                    : isSolidTile(activeGroundBrush) && activeGroundBrush !== TileType.POND_DEEP
                                       ? 2.1
                                       : 0.14;
         const fp = isTowerBrush ? 3.0 : 1.0;
@@ -2759,6 +3491,10 @@ export class VoxelEngine {
     const statusTags: string[] = [];
     if (pl && !pl.eliminated) {
       if (pl.stunTimer > 0) statusTags.push('STUNNED');
+      if (pl.inGasCloud) statusTags.push('TOXIC GAS');
+      if (pl.activePerkTimer > 0) {
+        statusTags.push(this.config.activePerk === 'acoustic_shroud' ? 'SHROUD' : 'OVERDRIVE');
+      }
       if (pl.inWater) statusTags.push('WADING');
       if (pl.role === 'hider') {
         if (pl.revealedTimer > 0 || pl.thermalRevealTimer > 0) statusTags.push('REVEALED');
@@ -2798,6 +3534,19 @@ export class VoxelEngine {
         seekerDy <= 2.0,
     );
     const stunReady = Boolean(stunInRange && w.graceTimer <= 0 && stunCd <= 0 && seekerStunTimer <= 0);
+
+    const activeSpec = getActivePerkSpec(this.config.activePerk);
+    const passiveSpec = getPassivePerkSpec(this.config.passivePerk);
+    const activePerkTimer = rawPl && !playerEliminated ? rawPl.activePerkTimer : 0;
+    const activePerkCooldown = rawPl && !playerEliminated ? rawPl.activePerkCooldown : 0;
+    const activePerkReady = Boolean(
+      rawPl &&
+        !playerEliminated &&
+        activePerkCooldown <= 0 &&
+        !(this.config.role === 'seeker' && (w.graceTimer > 0 || seekerStunTimer > 0)),
+    );
+    const ev = w.shiftEvent;
+    const inToxicGas = Boolean(pl && !pl.eliminated && isPointInToxicGas(w, pl.x, pl.z));
 
     const snap: HudSnapshot = {
       shiftTimer: w.shiftTimer,
@@ -2859,6 +3608,23 @@ export class VoxelEngine {
       playerEliminated,
       spectatingName: spec ? spec.name : '',
       canTakeControl: Boolean(playerEliminated && spec),
+      activePerkId: this.config.activePerk,
+      activePerkName: activeSpec.name,
+      activePerkShort: activeSpec.shortLabel,
+      activePerkTimer: Number(activePerkTimer.toFixed(1)),
+      activePerkDuration: activeSpec.duration || 5,
+      activePerkCd: Number(activePerkCooldown.toFixed(1)),
+      activePerkReady,
+      passivePerkId: this.config.passivePerk,
+      passivePerkName: passiveSpec.name,
+      passivePerkShort: passiveSpec.shortLabel,
+      eventPhase: ev.phase,
+      eventType: ev.type,
+      eventSector: ev.sectorName,
+      eventTimer: Number(Math.max(0, ev.timer).toFixed(1)),
+      inToxicGas,
+      inSteamBlowout: isSteamBlowoutActive(w),
+      inPowerBrownout: isPowerBrownoutActive(w),
     };
     this.callbacks.onHudUpdate(snap);
   }
@@ -2869,29 +3635,14 @@ export class VoxelEngine {
     this.touchMove.z = 0;
     this.exitPointerLock();
     const diff = DIFFS[this.config.diff];
-    let apEarned = 0;
-    const apParts: string[] = [];
+    const payout = calculateShiftCredits(this.world, this.config, playerWon);
 
-    if (playerWon) {
-      SFX.victory();
-      apEarned += diff.winAP;
-      apParts.push(`${diff.label} Win +${diff.winAP}`);
-      if (this.config.role === 'hider' && this.world.peakMeter < 25) {
-        apEarned += 50;
-        apParts.push('Ghost Shift +50');
-      }
-      if (this.config.role === 'seeker' && this.world.shiftTimer >= 40) {
-        apEarned += 45;
-        apParts.push('Rapid Sweep +45');
-      }
-      if (this.world.stats.valvesPulled >= 2) {
-        apEarned += 25;
-        apParts.push('Valve Decoy +25');
-      }
-      this.progress.ap += apEarned;
+    if (playerWon) SFX.victory();
+    else SFX.defeat();
+
+    if (payout.creditsEarned > 0) {
+      this.progress.ap += payout.creditsEarned;
       this.callbacks.onProgressMutated();
-    } else {
-      SFX.defeat();
     }
 
     const report: ReportData = {
@@ -2899,12 +3650,14 @@ export class VoxelEngine {
       role: this.config.role,
       mapName: this.world.name,
       diffLabel: diff.label,
-      apEarned,
-      apParts,
+      apEarned: payout.creditsEarned,
+      apParts: payout.parts,
       totalAp: this.progress.ap,
       peakMeter: Math.round(this.world.peakMeter),
       stats: { ...this.world.stats },
       fromEditor: this.returnToEditor,
+      survivalSeconds: payout.survivalSeconds,
+      tagsScored: payout.tagsScored,
     };
     this.setGameState('REPORT');
     this.callbacks.onShiftFinish(report);
@@ -2925,18 +3678,30 @@ export class VoxelEngine {
   private tick = (): void => {
     if (this.disposed) return;
     const now = performance.now();
-    const dt = Math.min(Math.max((now - this.lastFrameMs) / 1000, 0), 0.05);
+    const rawFrameMs = Math.max(0.1, now - this.lastFrameMs);
+    const dt = Math.min(rawFrameMs / 1000, 0.05);
     this.lastFrameMs = now;
     this.simTime += dt;
 
     if (!this.contextLost) {
+      // Flush coalesced Level Editor chunk rebuilds at most once per frame
+      if (this.dirtyEditorChunks.size > 0) {
+        this.dirtyEditorChunks.forEach((key) => {
+          const [rx, rz] = key.split(',').map(Number);
+          this.rebuildChunk(rx, rz, false);
+        });
+        this.dirtyEditorChunks.clear();
+        this.rebuildChunkIndex();
+        this.minimapDirty = true;
+      }
+
       if (this.gameState === 'PLAYING') {
         const moveVec = this.getMovementVector();
         const camSight = this.config.role === 'seeker' ? this.getSeekerCameraSight() : undefined;
         const res = stepSimulation(this.world, this.config, dt, moveVec, this.keys.sprint, this.lookYaw, camSight);
         if (res === 'win') this.finishShift(true);
         else if (res === 'loss') this.finishShift(false);
-      } else {
+      } else if (this.gameState !== 'LOCKER') {
         updateWorldHazards(this.world, this.config, dt, false);
         updateVisualFX(this.world, dt);
       }
@@ -2945,9 +3710,46 @@ export class VoxelEngine {
       this.sync3DSceneVisuals(dt);
       this.renderer.render(this.scene, this.camera);
 
-      if (now - this.lastHudMs > 65) {
-        this.lastHudMs = now;
-        this.emitHudSnapshot();
+      // State-gated HUD snapshot updates (zero 15Hz React re-render churn on Welcome/Setup/Locker/Report!)
+      if (this.gameState === 'PLAYING') {
+        if (now - this.lastHudMs > 65) {
+          this.lastHudMs = now;
+          this.emitHudSnapshot();
+        }
+      } else if (this.gameState === 'EDITOR') {
+        const curHoverCoord = this.hoverTile
+          ? `F${this.editorFloor} (${this.hoverTile.tx}, ${this.hoverTile.tz})`
+          : `F${this.editorFloor} --`;
+        if (curHoverCoord !== this.lastEditorHoverCoord && now - this.lastHudMs > 50) {
+          this.lastEditorHoverCoord = curHoverCoord;
+          this.lastHudMs = now;
+          this.emitHudSnapshot();
+        }
+      }
+
+      // Optional rolling FPS / draw-call readout (4Hz, zero overhead when showFps is off)
+      if (this.config.showFps && this.callbacks.onPerfUpdate) {
+        if (this.perfWindowStartMs === 0) this.perfWindowStartMs = now;
+        this.perfFrameCount++;
+        this.perfAccumFrameMs += rawFrameMs;
+        const elapsed = now - this.perfWindowStartMs;
+        if (elapsed >= 250) {
+          const fps = Math.round((this.perfFrameCount * 1000) / elapsed);
+          const frameMs = Number((this.perfAccumFrameMs / this.perfFrameCount).toFixed(1));
+          this.callbacks.onPerfUpdate({
+            fps,
+            frameMs,
+            drawCalls: this.renderer.info.render.calls,
+            triangles: this.renderer.info.render.triangles,
+          });
+          this.perfFrameCount = 0;
+          this.perfAccumFrameMs = 0;
+          this.perfWindowStartMs = now;
+        }
+      } else if (this.perfWindowStartMs !== 0) {
+        this.perfFrameCount = 0;
+        this.perfAccumFrameMs = 0;
+        this.perfWindowStartMs = 0;
       }
     }
 
@@ -3012,14 +3814,57 @@ export class VoxelEngine {
     return null;
   }
 
+  private queueDirtyEditorChunk(tx: number, tz: number): void {
+    const cx = Math.floor(tx / CHUNK_SIZE);
+    const cz = Math.floor(tz / CHUNK_SIZE);
+    this.dirtyEditorChunks.add(`${cx},${cz}`);
+    const lx = tx % CHUNK_SIZE;
+    const lz = tz % CHUNK_SIZE;
+    if (lx === 0 && cx > 0) this.dirtyEditorChunks.add(`${cx - 1},${cz}`);
+    if (lx === CHUNK_SIZE - 1 && cx < CHUNKS_PER_SIDE - 1) this.dirtyEditorChunks.add(`${cx + 1},${cz}`);
+    if (lz === 0 && cz > 0) this.dirtyEditorChunks.add(`${cx},${cz - 1}`);
+    if (lz === CHUNK_SIZE - 1 && cz < CHUNKS_PER_SIDE - 1) this.dirtyEditorChunks.add(`${cx},${cz + 1}`);
+  }
+
+  private scheduleEditorWorldSync(): void {
+    if (this.editorSyncTimer !== null) {
+      window.clearTimeout(this.editorSyncTimer);
+    }
+    this.editorSyncTimer = window.setTimeout(() => {
+      this.flushEditorWorldSync();
+    }, 160);
+  }
+
+  private flushEditorWorldSync(): void {
+    if (this.editorSyncTimer !== null) {
+      window.clearTimeout(this.editorSyncTimer);
+      this.editorSyncTimer = null;
+    }
+    this.invalidateCustomMapThumbnail();
+    this.world = createWorld('custom', this.progress);
+    this.callbacks.onEditorValidation(
+      validateMapConnectivity(
+        this.progress.customMap.tiles,
+        this.progress.customMap.seekerSpawn,
+        this.progress.customMap.hiderSpawn,
+      ),
+    );
+  }
+
   private applyEditorBrush(tx: number, tz: number, erase: boolean): void {
     if (tx <= 0 || tz <= 0 || tx >= GRID - 1 || tz >= GRID - 1) return;
+
+    if (!erase && this.editorSpawnTool) {
+      this.placeEditorSpawn(this.editorSpawnTool, tx, tz);
+      return;
+    }
 
     if (this.editorFloor === 1) {
       const newUt = erase ? UpperTileType.EMPTY : this.editorUpperBrush;
       if (newUt !== UpperTileType.EMPTY && isTallThroughUpper(this.progress.customMap.tiles[tz][tx])) return;
       if (this.progress.customMap.upperTiles[tz][tx] === newUt) return;
       this.progress.customMap.upperTiles[tz][tx] = newUt;
+      this.world.upperTiles[tz][tx] = newUt;
     } else {
       const newTile = erase ? TileType.FLOOR : this.editorBrush;
       if (
@@ -3036,10 +3881,15 @@ export class VoxelEngine {
         return;
       }
       this.progress.customMap.tiles[tz][tx] = newTile;
-      if (isDirTile) this.progress.customMap.meta[tz][tx] = this.editorBeltDir;
+      this.world.tiles[tz][tx] = newTile;
+      if (isDirTile) {
+        this.progress.customMap.meta[tz][tx] = this.editorBeltDir;
+        this.world.meta[tz][tx] = this.editorBeltDir;
+      }
       // Clear conflicting upper deck if placing a tall tower underneath
       if (isTallThroughUpper(newTile)) {
         this.progress.customMap.upperTiles[tz][tx] = UpperTileType.EMPTY;
+        this.world.upperTiles[tz][tx] = UpperTileType.EMPTY;
       }
       // For climbable 5F/10F towers, clear surrounding 3x3 upper deck conflicts so switchback stairs stay unobstructed
       if (newTile === TileType.COLUMN_5F || newTile === TileType.COLUMN_10F) {
@@ -3049,26 +3899,28 @@ export class VoxelEngine {
             const nz = tz + dz;
             if (nx > 0 && nz > 0 && nx < GRID - 1 && nz < GRID - 1) {
               this.progress.customMap.upperTiles[nz][nx] = UpperTileType.EMPTY;
+              this.world.upperTiles[nz][nx] = UpperTileType.EMPTY;
             }
           }
         }
       }
     }
 
-    this.world = createWorld('custom', this.progress);
-    this.rebuildChunkAndNeighbors(tx, tz);
+    this.queueDirtyEditorChunk(tx, tz);
+    this.scheduleEditorWorldSync();
     SFX.paint(erase);
-    this.callbacks.onEditorValidation(
-      validateMapConnectivity(
-        this.progress.customMap.tiles,
-        this.progress.customMap.seekerSpawn,
-        this.progress.customMap.hiderSpawn,
-      ),
-    );
   }
 
   // Event bindings
   private onKeyDown = (e: KeyboardEvent): void => {
+    const target = e.target as HTMLElement | null;
+    if (
+      target &&
+      (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)
+    ) {
+      return;
+    }
+
     const k = e.key.toLowerCase();
     if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' ', 'f5'].includes(k)) {
       if (this.gameState === 'PLAYING' || this.gameState === 'EDITOR') e.preventDefault();
@@ -3110,6 +3962,7 @@ export class VoxelEngine {
     else if ((k === '=' || k === '+' || k === ']') && this.config.role === 'hider') this.adjustThirdPersonZoom(-0.85);
     else if ((k === '-' || k === '[') && this.config.role === 'hider') this.adjustThirdPersonZoom(0.85);
     else if (k === 'r') this.performProximityInteract();
+    else if (k === 'g' && !e.repeat) this.triggerPerk();
     else if (k === 'f') {
       if (this.config.role === 'seeker') this.triggerPulse();
       else if (this.config.role === 'hider' && !e.repeat) this.triggerStun();
@@ -3254,8 +4107,12 @@ export class VoxelEngine {
   };
 
   private onPointerUp = (e: PointerEvent): void => {
+    const wasEditorPainting = this.editorPainting;
     this.editorPainting = false;
     this.editorEraseDrag = false;
+    if (wasEditorPainting && this.gameState === 'EDITOR' && this.editorSyncTimer !== null) {
+      this.flushEditorWorldSync();
+    }
     if (e.pointerType === 'touch') {
       this.touchPointers.delete(e.pointerId);
       if (this.touchPointers.size < 2) this.lastPinchDist = 0;
@@ -3303,6 +4160,10 @@ export class VoxelEngine {
     this.disposed = true;
     cancelAnimationFrame(this.frameId);
     clearTimeout(this.frameId);
+    if (this.editorSyncTimer !== null) {
+      window.clearTimeout(this.editorSyncTimer);
+      this.editorSyncTimer = null;
+    }
     this.resizeObserver.disconnect();
     this.exitPointerLock();
 

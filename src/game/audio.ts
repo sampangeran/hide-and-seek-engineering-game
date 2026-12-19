@@ -449,6 +449,48 @@ class SoundSynth {
       this.delay(() => this.tone(f, 0.2, 'sawtooth', 0.08, f * 0.85), idx * 120);
     });
   }
+
+  perkTrigger(kind: 'speed' | 'shroud' | 'flare' | 'vent'): void {
+    if (kind === 'speed') {
+      this.tone(310, 0.14, 'sawtooth', 0.09, 780);
+      this.delay(() => this.tone(620, 0.18, 'triangle', 0.08, 1040), 70);
+    } else if (kind === 'shroud') {
+      this.noise(0.28, 1200, 0.06, 2.2, 'lowpass');
+      this.tone(480, 0.22, 'sine', 0.075, 190);
+    } else if (kind === 'flare') {
+      this.noise(0.32, 2800, 0.11, 1.2, 'bandpass');
+      this.tone(860, 0.16, 'triangle', 0.09, 440);
+      this.delay(() => this.tone(1120, 0.12, 'sine', 0.07, 940), 90);
+    } else {
+      this.noise(0.5, 1900, 0.13, 0.9, 'bandpass');
+      this.tone(220, 0.18, 'square', 0.075, 520);
+    }
+  }
+
+  eventWarning(): void {
+    this.tone(540, 0.18, 'sawtooth', 0.095, 420);
+    this.delay(() => this.tone(680, 0.18, 'sawtooth', 0.095, 520), 220);
+  }
+
+  eventStart(kind: 'toxic_gas' | 'steam_blowout' | 'power_brownout'): void {
+    if (kind === 'toxic_gas') {
+      this.noise(0.55, 2400, 0.12, 1.4, 'bandpass');
+      this.tone(330, 0.28, 'sawtooth', 0.08, 220);
+    } else if (kind === 'steam_blowout') {
+      this.noise(0.7, 1600, 0.15, 0.7, 'bandpass');
+      this.noise(0.55, 750, 0.1, 1.0, 'lowpass');
+    } else {
+      // Heavy transformer power-down sag
+      this.tone(180, 0.52, 'sawtooth', 0.12, 42);
+      this.tone(90, 0.55, 'triangle', 0.1, 28);
+      this.noise(0.2, 520, 0.08, 1.5, 'lowpass');
+    }
+  }
+
+  eventClear(): void {
+    this.tone(340, 0.14, 'triangle', 0.065, 510);
+    this.delay(() => this.tone(520, 0.18, 'sine', 0.07, 680), 95);
+  }
 }
 
 export const SFX = new SoundSynth();

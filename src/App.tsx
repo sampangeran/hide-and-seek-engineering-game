@@ -6,19 +6,33 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { GameHud } from './components/GameHud';
 import { LevelEditorScreen } from './components/LevelEditorScreen';
-import { LockerScreen } from './components/LockerScreen';
+import { LockerScreen, LockerTab } from './components/LockerScreen';
 import { SetupScreen, SetupStep } from './components/SetupScreen';
 import { PauseModal, ReportModal } from './components/ShiftModals';
 import { TutorialOverlay } from './components/TutorialOverlay';
 import { detectTouchDevice, MAP_CATALOG } from './components/uiData';
 import { WelcomeScreen } from './components/WelcomeScreen';
 import { SFX } from './game/audio';
-import { loadProgress, saveProgress } from './game/maps';
 import {
+  cloneBlueprint,
+  loadProgress,
+  parseMapFromJson,
+  saveProgress,
+  serializeMapToJson,
+} from './game/maps';
+import {
+  ActivePerkId,
+  EditorDragPayload,
   GameState,
+  getActivePerkSpec,
+  getPassivePerkSpec,
   GRACE_DURATION,
+  GraphicsQuality,
   HudSnapshot,
   MapId,
+  PassivePerkId,
+  PerfStats,
+  PerkId,
   ProgressData,
   ReportData,
   Role,
@@ -29,59 +43,100 @@ import {
 } from './game/types';
 import { VoxelEngine } from './game/VoxelEngine';
 
-const INITIAL_CONFIG: ShiftConfig = {
-  mapId: 'chem',
-  role: 'hider',
-  diff: 'operator',
-  camRot: 0,
-  cameraMode: 'third',
-  crtOn: true,
-};
+function cloneProgressState(prog: ProgressData): ProgressData {
+  return {
+    ...prog,
+    unlockedOutfits: [...prog.unlockedOutfits],
+    unlockedPalettes: [...prog.unlockedPalettes],
+    unlockedPerks: [...prog.unlockedPerks],
+    savedCustomMaps: prog.savedCustomMaps.map((s) => ({
+      ...s,
+      map: s.map,
+    })),
+  };
+}
 
-const INITIAL_HUD: HudSnapshot = {
-  shiftTimer: SHIFT_DURATION,
-  graceTimer: GRACE_DURATION,
-  meter: 0,
-  stamina: 100,
-  cameraMode: 'third',
-  thirdZoomDist: 4.8,
-  playerFloor: 0,
-  airborne: false,
-  inWater: false,
-  pointerLocked: false,
-  isHidden: false,
-  hiddenInChiller: false,
-  coldVesselName: '',
-  shiverFrac: 0,
-  interactLabel: 'Standby',
-  interactReady: false,
-  interactDisabled: true,
-  sprintingNow: false,
-  pulseCd: 0,
-  pulseReady: false,
-  knockCd: 0,
-  stunCd: 0,
-  stunReady: false,
-  stunInRange: false,
-  seekerDist: 99,
-  seekerStunTimer: 0,
-  endgameRevealTimer: 0,
-  hoverTag: '',
-  hoverCoord: 'F0 --',
-  statusTags: [],
-  zoneLabel: '',
-  spotLockFrac: 0,
-  spotLockSeconds: 0,
-  spotLockActive: false,
-  spotLockRate: 0,
-  spotLocked: false,
-  revealedInFov: false,
-  aliveHiders: 5,
-  totalHiders: 5,
-  playerEliminated: false,
-  spectatingName: '',
-  canTakeControl: false,
-};
+function makeInitialConfig(prog: ProgressData): ShiftConfig {
+  return {
+    mapId: 'chem',
+    role: 'hider',
+    diff: 'operator',
+    camRot: 0,
+    cameraMode: 'third',
+    crtOn: true,
+    shiftEvents: true,
+    activePerk: prog.equippedActivePerk,
+    passivePerk: prog.equippedPassivePerk,
+    graphicsQuality: prog.graphicsQuality ?? 'medium',
+    showFps: Boolean(prog.showFps),
+  };
+}
+
+function makeInitialHud(prog: ProgressData): HudSnapshot {
+  const activeSpec = getActivePerkSpec(prog.equippedActivePerk);
+  const passiveSpec = getPassivePerkSpec(prog.equippedPassivePerk);
+  return {
+    shiftTimer: SHIFT_DURATION,
+    graceTimer: GRACE_DURATION,
+    meter: 0,
+    stamina: 100,
+    cameraMode: 'third',
+    thirdZoomDist: 4.8,
+    playerFloor: 0,
+    airborne: false,
+    inWater: false,
+    pointerLocked: false,
+    isHidden: false,
+    hiddenInChiller: false,
+    coldVesselName: '',
+    shiverFrac: 0,
+    interactLabel: 'Standby',
+    interactReady: false,
+    interactDisabled: true,
+    sprintingNow: false,
+    pulseCd: 0,
+    pulseReady: false,
+    knockCd: 0,
+    stunCd: 0,
+    stunReady: false,
+    stunInRange: false,
+    seekerDist: 99,
+    seekerStunTimer: 0,
+    endgameRevealTimer: 0,
+    hoverTag: '',
+    hoverCoord: 'F0 --',
+    statusTags: [],
+    zoneLabel: '',
+    spotLockFrac: 0,
+    spotLockSeconds: 0,
+    spotLockActive: false,
+    spotLockRate: 0,
+    spotLocked: false,
+    revealedInFov: false,
+    aliveHiders: 5,
+    totalHiders: 5,
+    playerEliminated: false,
+    spectatingName: '',
+    canTakeControl: false,
+    activePerkId: prog.equippedActivePerk,
+    activePerkName: activeSpec.name,
+    activePerkShort: activeSpec.shortLabel,
+    activePerkTimer: 0,
+    activePerkDuration: activeSpec.duration || 5,
+    activePerkCd: 0,
+    activePerkReady: true,
+    passivePerkId: prog.equippedPassivePerk,
+    passivePerkName: passiveSpec.name,
+    passivePerkShort: passiveSpec.shortLabel,
+    eventPhase: 'idle',
+    eventType: null,
+    eventSector: '',
+    eventTimer: 0,
+    inToxicGas: false,
+    inSteamBlowout: false,
+    inPowerBrownout: false,
+  };
+}
 
 const ALL_MAP_IDS: MapId[] = MAP_CATALOG.map((m) => m.id);
 
@@ -89,17 +144,18 @@ export default function App() {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<VoxelEngine | null>(null);
 
+  const [progress, setProgress] = useState<ProgressData>(() => loadProgress());
+  const [config, setConfig] = useState<ShiftConfig>(() => makeInitialConfig(loadProgress()));
+  const [hud, setHud] = useState<HudSnapshot>(() => makeInitialHud(loadProgress()));
   const [gameState, setGameState] = useState<GameState>('WELCOME');
   const [setupStep, setSetupStep] = useState<SetupStep>('role');
-  const [config, setConfig] = useState<ShiftConfig>(INITIAL_CONFIG);
-  const [progress, setProgress] = useState<ProgressData>(() => loadProgress());
-  const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
   const [report, setReport] = useState<ReportData | null>(null);
   const [previewUrls, setPreviewUrls] = useState<Record<number, string>>({});
   const [upperPreviewUrls, setUpperPreviewUrls] = useState<Record<number, string>>({});
   const [mapThumbnails, setMapThumbnails] = useState<Partial<Record<MapId, string>>>({});
   const [muted, setMuted] = useState(false);
   const [musicMuted, setMusicMuted] = useState(false);
+  const [perf, setPerf] = useState<PerfStats | null>(null);
 
   // Pre-game Controls Tutorial overlay (auto-shows once before first shift + reopenable anytime)
   const [tutorialOpen, setTutorialOpen] = useState<boolean>(false);
@@ -118,9 +174,11 @@ export default function App() {
 
   // Locker & 2-Floor Level Editor state
   const [lockerRole, setLockerRole] = useState<Role>('hider');
+  const [lockerTab, setLockerTab] = useState<LockerTab>('perks');
   const [editorFloor, setEditorFloor] = useState<0 | 1>(0);
   const [editorBrush, setEditorBrush] = useState<TileType>(TileType.WALL);
   const [editorUpperBrush, setEditorUpperBrush] = useState<UpperTileType>(UpperTileType.PLATFORM);
+  const [editorSpawnTool, setEditorSpawnTool] = useState<Role | null>(null);
   const [editorBeltDir, setEditorBeltDir] = useState<number>(1);
   const [editorValid, setEditorValid] = useState<boolean>(true);
   const [editorPaletteOpen, setEditorPaletteOpen] = useState<boolean>(true);
@@ -138,12 +196,17 @@ export default function App() {
     if (!container) return;
 
     const initialProg = loadProgress();
-    setProgress(initialProg);
+    const initialCfg = makeInitialConfig(initialProg);
+    setProgress(cloneProgressState(initialProg));
+    setConfig(initialCfg);
 
-    const engine = new VoxelEngine(container, INITIAL_CONFIG, initialProg, {
+    const engine = new VoxelEngine(container, initialCfg, initialProg, {
       onHudUpdate: (snap) => {
         setHud(snap);
         setConfig((prev) => (prev.cameraMode !== snap.cameraMode ? { ...prev, cameraMode: snap.cameraMode } : prev));
+      },
+      onPerfUpdate: (stats) => {
+        setPerf(stats);
       },
       onShiftFinish: (rep) => {
         setReport(rep);
@@ -156,11 +219,7 @@ export default function App() {
       onEditorValidation: (valid) => setEditorValid(valid),
       onProgressMutated: () => {
         saveProgress(engine.progress);
-        setProgress({
-          ...engine.progress,
-          unlockedOutfits: [...engine.progress.unlockedOutfits],
-          unlockedPalettes: [...engine.progress.unlockedPalettes],
-        });
+        setProgress(cloneProgressState(engine.progress));
       },
     });
 
@@ -239,6 +298,8 @@ export default function App() {
     if (next === 'SETUP' && resetWizard) setSetupStep('role');
     if (next === 'EDITOR') {
       setEditorFloor(0);
+      setEditorSpawnTool(null);
+      engineRef.current?.setEditorSpawnTool(null);
       setMapThumbnails((prev) => {
         if (!prev.custom) return prev;
         const nextThumbs = { ...prev };
@@ -251,6 +312,14 @@ export default function App() {
     SFX.unlock();
     SFX.uiClick();
   }, []);
+
+  const openLockerWithTab = useCallback(
+    (tab: LockerTab = 'perks') => {
+      setLockerTab(tab);
+      transitionState('LOCKER');
+    },
+    [transitionState],
+  );
 
   const handleRequestMapThumbnails = useCallback(() => {
     const eng = engineRef.current;
@@ -381,6 +450,36 @@ export default function App() {
     SFX.uiClick();
   }, []);
 
+  const handleChangeGraphicsQuality = useCallback((quality: GraphicsQuality) => {
+    const eng = engineRef.current;
+    if (eng) {
+      eng.progress.graphicsQuality = quality;
+      saveProgress(eng.progress);
+      eng.setConfig({ graphicsQuality: quality });
+      setProgress(cloneProgressState(eng.progress));
+    }
+    setConfig((prev) => ({ ...prev, graphicsQuality: quality }));
+    SFX.unlock();
+    SFX.uiClick();
+  }, []);
+
+  const handleToggleShowFps = useCallback(() => {
+    setConfig((prev) => {
+      const next = !prev.showFps;
+      const eng = engineRef.current;
+      if (eng) {
+        eng.progress.showFps = next;
+        saveProgress(eng.progress);
+        eng.setConfig({ showFps: next });
+        setProgress(cloneProgressState(eng.progress));
+      }
+      if (!next) setPerf(null);
+      return { ...prev, showFps: next };
+    });
+    SFX.unlock();
+    SFX.uiClick();
+  }, []);
+
   // Multi-touch 4-Way D-Pad pointer handling
   const updateDpadFromClient = useCallback((clientX: number, clientY: number) => {
     const el = dpadContainerRef.current;
@@ -422,6 +521,14 @@ export default function App() {
   // Global keyboard shortcuts for UI states
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)
+      ) {
+        return;
+      }
+
       const k = e.key.toLowerCase();
       if (tutorialOpenRef.current) {
         if (k === 'escape') handleCloseTutorial();
@@ -442,6 +549,10 @@ export default function App() {
         setEditorFloor((prev) => {
           const next: 0 | 1 = prev === 0 ? 1 : 0;
           engineRef.current?.setEditorFloor(next);
+          if (next === 1) {
+            setEditorSpawnTool(null);
+            engineRef.current?.setEditorSpawnTool(null);
+          }
           return next;
         });
       } else if (gameStateRef.current === 'PLAYING' && k === 'm') {
@@ -472,7 +583,7 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKey);
   }, [handleCloseTutorial, handleConfirmTutorial, handleRequestStartShift, launchShiftImmediate, transitionState]);
 
-  // Locker try-on preview, equip, and confirmed purchase handlers
+  // Locker & Tactical Perk handlers
   const handleLockerPreviewChange = useCallback((outfitId: string | null, paletteId: string | null) => {
     engineRef.current?.setLockerPreview(outfitId, paletteId);
   }, []);
@@ -487,11 +598,7 @@ export default function App() {
     prog.equippedOutfit = outfitId;
     saveProgress(prog);
     eng.rebuildLockerAvatar();
-    setProgress({
-      ...prog,
-      unlockedOutfits: [...prog.unlockedOutfits],
-      unlockedPalettes: [...prog.unlockedPalettes],
-    });
+    setProgress(cloneProgressState(prog));
   }, []);
 
   const handleEquipPalette = useCallback((paletteId: string) => {
@@ -504,11 +611,35 @@ export default function App() {
     prog.equippedPalette = paletteId;
     saveProgress(prog);
     eng.rebuildLockerAvatar();
-    setProgress({
-      ...prog,
-      unlockedOutfits: [...prog.unlockedOutfits],
-      unlockedPalettes: [...prog.unlockedPalettes],
-    });
+    setProgress(cloneProgressState(prog));
+  }, []);
+
+  const handleEquipActivePerk = useCallback((perkId: ActivePerkId) => {
+    const eng = engineRef.current;
+    if (!eng) return;
+    const prog = eng.progress;
+    if (!prog.unlockedPerks.includes(perkId)) return;
+    SFX.unlock();
+    SFX.uiClick();
+    prog.equippedActivePerk = perkId;
+    saveProgress(prog);
+    eng.setConfig({ activePerk: perkId });
+    setConfig((prev) => ({ ...prev, activePerk: perkId }));
+    setProgress(cloneProgressState(prog));
+  }, []);
+
+  const handleEquipPassivePerk = useCallback((perkId: PassivePerkId) => {
+    const eng = engineRef.current;
+    if (!eng) return;
+    const prog = eng.progress;
+    if (!prog.unlockedPerks.includes(perkId)) return;
+    SFX.unlock();
+    SFX.uiClick();
+    prog.equippedPassivePerk = perkId;
+    saveProgress(prog);
+    eng.setConfig({ passivePerk: perkId });
+    setConfig((prev) => ({ ...prev, passivePerk: perkId }));
+    setProgress(cloneProgressState(prog));
   }, []);
 
   const handlePurchaseOutfit = useCallback((outfitId: string, cost: number) => {
@@ -523,11 +654,7 @@ export default function App() {
     SFX.unlockChime();
     saveProgress(prog);
     eng.rebuildLockerAvatar();
-    setProgress({
-      ...prog,
-      unlockedOutfits: [...prog.unlockedOutfits],
-      unlockedPalettes: [...prog.unlockedPalettes],
-    });
+    setProgress(cloneProgressState(prog));
   }, []);
 
   const handlePurchasePalette = useCallback((paletteId: string, cost: number) => {
@@ -542,27 +669,223 @@ export default function App() {
     SFX.unlockChime();
     saveProgress(prog);
     eng.rebuildLockerAvatar();
-    setProgress({
-      ...prog,
-      unlockedOutfits: [...prog.unlockedOutfits],
-      unlockedPalettes: [...prog.unlockedPalettes],
-    });
+    setProgress(cloneProgressState(prog));
   }, []);
 
-  const handleSaveCustomMap = () => {
+  const handlePurchasePerk = useCallback((perkId: PerkId, cost: number) => {
     const eng = engineRef.current;
     if (!eng) return;
-    eng.invalidateCustomMapThumbnail();
+    const prog = eng.progress;
+    if (prog.unlockedPerks.includes(perkId) || prog.ap < cost) return;
+    SFX.unlock();
+    prog.ap -= cost;
+    prog.unlockedPerks.push(perkId);
+    const isActive =
+      perkId === 'adrenaline_overdrive' ||
+      perkId === 'acoustic_shroud' ||
+      perkId === 'decoy_flare' ||
+      perkId === 'turbo_vent_surge';
+    if (isActive) {
+      prog.equippedActivePerk = perkId;
+      eng.setConfig({ activePerk: perkId });
+      setConfig((prev) => ({ ...prev, activePerk: perkId }));
+    } else {
+      prog.equippedPassivePerk = perkId;
+      eng.setConfig({ passivePerk: perkId });
+      setConfig((prev) => ({ ...prev, passivePerk: perkId }));
+    }
+    SFX.unlockChime();
+    saveProgress(prog);
+    setProgress(cloneProgressState(prog));
+  }, []);
+
+  // Custom 64x64 Map LocalStorage Save/Load & JSON Export/Import Handlers
+  const invalidateCustomThumb = useCallback(() => {
+    engineRef.current?.invalidateCustomMapThumbnail();
     setMapThumbnails((prev) => {
+      if (!prev.custom) return prev;
       const next = { ...prev };
       delete next.custom;
       return next;
     });
-    saveProgress(eng.progress);
+  }, []);
+
+  const handleRenameCustomMap = useCallback((name: string) => {
+    const eng = engineRef.current;
+    if (!eng) return;
+    eng.progress.customMap.name = name;
+    if (eng.world.mapId === 'custom') eng.world.name = name || 'Custom Process Facility (64×64)';
+    setProgress(cloneProgressState(eng.progress));
+  }, []);
+
+  const handleSaveCustomMap = useCallback(() => {
+    const eng = engineRef.current;
+    if (!eng) return;
+    const prog = eng.progress;
+    const cleanName = (prog.customMap.name || 'Custom Process Facility').trim();
+    prog.customMap.name = cleanName;
+    const now = Date.now();
+    const existingIdx = prog.savedCustomMaps.findIndex((s) => s.id === prog.activeCustomMapId);
+    if (existingIdx >= 0) {
+      prog.savedCustomMaps[existingIdx] = {
+        ...prog.savedCustomMaps[existingIdx],
+        name: cleanName,
+        updatedAt: now,
+        map: cloneBlueprint(prog.customMap),
+      };
+    } else {
+      const id = `custom-${now}`;
+      prog.savedCustomMaps.unshift({
+        id,
+        name: cleanName,
+        updatedAt: now,
+        map: cloneBlueprint(prog.customMap),
+      });
+      prog.activeCustomMapId = id;
+    }
+    invalidateCustomThumb();
+    saveProgress(prog);
+    setProgress(cloneProgressState(prog));
     SFX.unlockChime();
     setSaveBanner('SAVED');
     window.setTimeout(() => setSaveBanner(''), 1800);
-  };
+  }, [invalidateCustomThumb]);
+
+  const handleSaveCustomMapAsNew = useCallback(
+    (name: string) => {
+      const eng = engineRef.current;
+      if (!eng) return;
+      const prog = eng.progress;
+      const now = Date.now();
+      const id = `custom-${now}`;
+      prog.customMap.name = name;
+      prog.savedCustomMaps.unshift({
+        id,
+        name,
+        updatedAt: now,
+        map: cloneBlueprint(prog.customMap),
+      });
+      prog.activeCustomMapId = id;
+      invalidateCustomThumb();
+      saveProgress(prog);
+      setProgress(cloneProgressState(prog));
+      SFX.unlockChime();
+    },
+    [invalidateCustomThumb],
+  );
+
+  const handleLoadCustomSlot = useCallback(
+    (slotId: string) => {
+      const eng = engineRef.current;
+      if (!eng) return;
+      const slot = eng.progress.savedCustomMaps.find((s) => s.id === slotId);
+      if (!slot) return;
+      eng.progress.activeCustomMapId = slot.id;
+      eng.loadCustomBlueprint(slot.map);
+      invalidateCustomThumb();
+      saveProgress(eng.progress);
+      setProgress(cloneProgressState(eng.progress));
+      SFX.uiClick();
+    },
+    [invalidateCustomThumb],
+  );
+
+  const handleDuplicateCustomSlot = useCallback((slotId: string) => {
+    const eng = engineRef.current;
+    if (!eng) return;
+    const slot = eng.progress.savedCustomMaps.find((s) => s.id === slotId);
+    if (!slot) return;
+    const now = Date.now();
+    const copyBp = cloneBlueprint(slot.map);
+    copyBp.name = `${slot.name} Copy`.slice(0, 44);
+    eng.progress.savedCustomMaps.unshift({
+      id: `custom-${now}`,
+      name: copyBp.name,
+      updatedAt: now,
+      map: copyBp,
+    });
+    saveProgress(eng.progress);
+    setProgress(cloneProgressState(eng.progress));
+    SFX.uiClick();
+  }, []);
+
+  const handleDeleteCustomSlot = useCallback(
+    (slotId: string) => {
+      const eng = engineRef.current;
+      if (!eng || eng.progress.savedCustomMaps.length <= 1) return;
+      eng.progress.savedCustomMaps = eng.progress.savedCustomMaps.filter((s) => s.id !== slotId);
+      if (eng.progress.activeCustomMapId === slotId) {
+        const nextSlot = eng.progress.savedCustomMaps[0];
+        eng.progress.activeCustomMapId = nextSlot.id;
+        eng.loadCustomBlueprint(nextSlot.map);
+        invalidateCustomThumb();
+      }
+      saveProgress(eng.progress);
+      setProgress(cloneProgressState(eng.progress));
+      SFX.uiClick();
+    },
+    [invalidateCustomThumb],
+  );
+
+  const handleExportCustomJson = useCallback((): string => {
+    const eng = engineRef.current;
+    if (!eng) return '';
+    return serializeMapToJson(eng.progress.customMap);
+  }, []);
+
+  const handleImportCustomJson = useCallback(
+    (raw: string): { ok: true; name: string } | { ok: false; error: string } => {
+      const eng = engineRef.current;
+      if (!eng) return { ok: false, error: 'Engine not initialized.' };
+      const parsed = parseMapFromJson(raw);
+      if (!parsed.ok || !parsed.map) {
+        return { ok: false, error: parsed.error || 'Invalid 64×64 facility JSON.' };
+      }
+      const now = Date.now();
+      const id = `custom-${now}`;
+      eng.loadCustomBlueprint(parsed.map);
+      eng.progress.savedCustomMaps.unshift({
+        id,
+        name: parsed.map.name,
+        updatedAt: now,
+        map: cloneBlueprint(parsed.map),
+      });
+      eng.progress.activeCustomMapId = id;
+      invalidateCustomThumb();
+      saveProgress(eng.progress);
+      setProgress(cloneProgressState(eng.progress));
+      return { ok: true, name: parsed.map.name };
+    },
+    [invalidateCustomThumb],
+  );
+
+  const handleEditorDragPreview = useCallback(
+    (clientX: number, clientY: number, payload: EditorDragPayload | null) => {
+      return engineRef.current?.previewEditorDrag(clientX, clientY, payload) ?? null;
+    },
+    [],
+  );
+
+  const handleEditorDragDrop = useCallback(
+    (clientX: number, clientY: number, payload: EditorDragPayload) => {
+      return engineRef.current?.dropEditorDrag(clientX, clientY, payload) ?? false;
+    },
+    [],
+  );
+
+  const handleEditorDropAtTile = useCallback(
+    (tx: number, tz: number, payload: EditorDragPayload) => {
+      return engineRef.current?.applyEditorAtTile(tx, tz, payload) ?? false;
+    },
+    [],
+  );
+
+  const handleEditorDrawOverview = useCallback(
+    (canvas: HTMLCanvasElement, hoverTile: { tx: number; tz: number } | null) => {
+      engineRef.current?.drawEditorOverview(canvas, hoverTile);
+    },
+    [],
+  );
 
   return (
     <div className="relative w-screen h-screen overflow-hidden select-none bg-[#0d1218] text-[#dde7f0]">
@@ -580,7 +903,7 @@ export default function App() {
           touchControls={touchControls}
           onPlayShift={() => transitionState('SETUP', true)}
           onOpenTutorial={handleOpenTutorial}
-          onOpenLocker={() => transitionState('LOCKER')}
+          onOpenLocker={() => openLockerWithTab('perks')}
           onOpenEditor={() => transitionState('EDITOR')}
           onCyclePanoramaMap={handleCyclePanoramaMap}
           onToggleCrt={handleToggleCrt}
@@ -590,11 +913,12 @@ export default function App() {
         />
       )}
 
-      {/* 3-Step Shift Preparation Wizard: Role -> All-7-Maps Thumbnails & Perks -> Difficulty */}
+      {/* 3-Step Shift Preparation Wizard: Role -> All-7-Maps -> Loadout, Events & Difficulty */}
       {gameState === 'SETUP' && (
         <SetupScreen
           step={setupStep}
           config={config}
+          progress={progress}
           ap={progress.ap}
           previewUrls={previewUrls}
           mapThumbnails={mapThumbnails}
@@ -603,17 +927,22 @@ export default function App() {
           touchControls={touchControls}
           onChangeStep={setSetupStep}
           onUpdateConfig={updateConfig}
+          onEquipActivePerk={handleEquipActivePerk}
+          onEquipPassivePerk={handleEquipPassivePerk}
+          onSelectCustomSlot={handleLoadCustomSlot}
           onHoverMap={handleHoverMap}
           onRequestMapThumbnails={handleRequestMapThumbnails}
           onBackToWelcome={() => transitionState('WELCOME')}
           onStartShift={() => handleRequestStartShift(false)}
           onOpenTutorial={handleOpenTutorial}
-          onOpenLocker={() => transitionState('LOCKER')}
+          onOpenLocker={(tab) => openLockerWithTab(tab || 'perks')}
           onOpenEditor={() => transitionState('EDITOR')}
           onToggleTouch={handleToggleTouch}
           onToggleCrt={handleToggleCrt}
           onToggleMute={handleToggleMute}
           onToggleMusic={handleToggleMusic}
+          onChangeGraphicsQuality={handleChangeGraphicsQuality}
+          onToggleShowFps={handleToggleShowFps}
         />
       )}
 
@@ -653,6 +982,7 @@ export default function App() {
           onSprintHeld={(held) => engineRef.current?.setSprintHeld(held)}
           onTriggerPulse={() => engineRef.current?.triggerPulse()}
           onTriggerStun={() => engineRef.current?.triggerStun()}
+          onTriggerPerk={() => engineRef.current?.triggerPerk()}
           onCycleSpectate={(delta) => engineRef.current?.cycleSpectate(delta)}
           onTakeControl={() => engineRef.current?.takeOverSpectated()}
           onDpadPointerDown={handleDpadPointerDown}
@@ -661,11 +991,12 @@ export default function App() {
         />
       )}
 
-      {/* 3D Character Locker */}
+      {/* 3D Character Locker & Tactical Perks Armory */}
       {gameState === 'LOCKER' && (
         <LockerScreen
           progress={progress}
           lockerRole={lockerRole}
+          initialTab={lockerTab}
           onToggleRole={() => {
             const next: Role = lockerRole === 'hider' ? 'seeker' : 'hider';
             setLockerRole(next);
@@ -676,42 +1007,68 @@ export default function App() {
           onPreviewChange={handleLockerPreviewChange}
           onEquipOutfit={handleEquipOutfit}
           onEquipPalette={handleEquipPalette}
+          onEquipActivePerk={handleEquipActivePerk}
+          onEquipPassivePerk={handleEquipPassivePerk}
           onPurchaseOutfit={handlePurchaseOutfit}
           onPurchasePalette={handlePurchasePalette}
+          onPurchasePerk={handlePurchasePerk}
           onBackToSetup={() => transitionState('SETUP')}
         />
       )}
 
-      {/* 64x64 2-Floor 3D Voxel Level Editor */}
+      {/* 64x64 2-Floor Drag-and-Drop 3D Voxel Level Editor */}
       {gameState === 'EDITOR' && (
         <LevelEditorScreen
           editorFloor={editorFloor}
           editorBrush={editorBrush}
           editorUpperBrush={editorUpperBrush}
+          editorSpawnTool={editorSpawnTool}
           editorBeltDir={editorBeltDir}
           editorValid={editorValid}
           editorPaletteOpen={editorPaletteOpen}
           saveBanner={saveBanner}
           hoverCoord={hud.hoverCoord}
           role={config.role}
+          mapName={progress.customMap.name}
+          savedMaps={progress.savedCustomMaps}
+          activeSavedMapId={progress.activeCustomMapId}
           previewUrls={previewUrls}
           upperPreviewUrls={upperPreviewUrls}
           onTogglePalette={() => setEditorPaletteOpen((v) => !v)}
           onSelectFloor={(f) => {
             setEditorFloor(f);
             engineRef.current?.setEditorFloor(f);
+            if (f === 1) {
+              setEditorSpawnTool(null);
+              engineRef.current?.setEditorSpawnTool(null);
+            }
           }}
           onSelectBrush={(tile) => {
+            setEditorSpawnTool(null);
+            engineRef.current?.setEditorSpawnTool(null);
             setEditorBrush(tile);
             if (engineRef.current) engineRef.current.editorBrush = tile;
             SFX.uiClick();
           }}
           onSelectUpperBrush={(ut) => {
+            setEditorSpawnTool(null);
+            engineRef.current?.setEditorSpawnTool(null);
             setEditorUpperBrush(ut);
             engineRef.current?.setEditorUpperBrush(ut);
             SFX.uiClick();
           }}
-          onLoadTemplate={(tpl) => engineRef.current?.loadEditorTemplate(tpl)}
+          onSelectSpawnTool={(r) => {
+            setEditorSpawnTool(r);
+            engineRef.current?.setEditorSpawnTool(r);
+            if (r) setEditorFloor(0);
+            SFX.uiClick();
+          }}
+          onLoadTemplate={(tpl) => {
+            engineRef.current?.loadEditorTemplate(tpl);
+            if (engineRef.current) {
+              setProgress(cloneProgressState(engineRef.current.progress));
+            }
+          }}
           onRotateBeltDir={() => {
             const next = (editorBeltDir + 1) % 4;
             setEditorBeltDir(next);
@@ -719,7 +1076,19 @@ export default function App() {
             SFX.uiClick();
           }}
           onToggleRole={() => updateConfig({ role: config.role === 'hider' ? 'seeker' : 'hider' })}
+          onRenameMap={handleRenameCustomMap}
           onSave={handleSaveCustomMap}
+          onSaveAsNew={handleSaveCustomMapAsNew}
+          onLoadSavedMap={handleLoadCustomSlot}
+          onDuplicateSavedMap={handleDuplicateCustomSlot}
+          onDeleteSavedMap={handleDeleteCustomSlot}
+          onExportJson={handleExportCustomJson}
+          onImportJson={handleImportCustomJson}
+          onDragPreview={handleEditorDragPreview}
+          onDragDrop={handleEditorDragDrop}
+          onDropAtTile={handleEditorDropAtTile}
+          onJumpCamera={(tx, tz) => engineRef.current?.jumpEditorCameraTo(tx, tz)}
+          onDrawOverview={handleEditorDrawOverview}
           onTestPlay={() => handleRequestStartShift(true)}
           onBackToSetup={() => transitionState('SETUP')}
           onZoom={(d) => engineRef.current?.zoomEditorCamera(d)}
@@ -732,6 +1101,10 @@ export default function App() {
       {gameState === 'PAUSED' && (
         <PauseModal
           returnToEditor={Boolean(engineRef.current?.returnToEditor)}
+          graphicsQuality={config.graphicsQuality ?? 'medium'}
+          showFps={Boolean(config.showFps)}
+          onChangeGraphicsQuality={handleChangeGraphicsQuality}
+          onToggleShowFps={handleToggleShowFps}
           onResume={() => transitionState('PLAYING')}
           onOpenTutorial={handleOpenTutorial}
           onRestart={() => launchShiftImmediate(Boolean(engineRef.current?.returnToEditor))}
@@ -745,7 +1118,7 @@ export default function App() {
       {gameState === 'REPORT' && report && (
         <ReportModal
           report={report}
-          onOpenLocker={() => transitionState('LOCKER')}
+          onOpenLocker={() => openLockerWithTab('perks')}
           onBackToSetup={() => transitionState('SETUP')}
           onBackToEditor={() => transitionState('EDITOR')}
           onPlayAgain={() => launchShiftImmediate(report.fromEditor)}
@@ -760,6 +1133,24 @@ export default function App() {
           onConfirm={handleConfirmTutorial}
           onClose={handleCloseTutorial}
         />
+      )}
+
+      {/* Optional FPS / Draw-Call Readout (off by default, toggled in Setup or Pause) */}
+      {config.showFps && perf && (
+        <div
+          aria-live="off"
+          className="pointer-events-none fixed bottom-2 left-2 z-40 px-2.5 py-1 bg-[#0b1117]/92 border border-[#3a5268] font-mono-num text-[11px] font-bold tracking-wider flex items-center gap-2.5 text-[#dce8f5]"
+        >
+          <span
+            className={
+              perf.fps >= 50 ? 'text-[#39e58c]' : perf.fps >= 30 ? 'text-[#f5a623]' : 'text-[#ff4d4f]'
+            }
+          >
+            {perf.fps} FPS
+          </span>
+          <span className="text-[#9bb0c4]">{perf.frameMs.toFixed(1)} ms</span>
+          <span className="text-[#5ce1e6]">{perf.drawCalls} DC</span>
+        </div>
       )}
 
       {/* Subtle Toggleable CRT Scanline Overlay */}

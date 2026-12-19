@@ -1,8 +1,12 @@
 import React from 'react';
-import { ReportData } from '../game/types';
+import { GraphicsQuality, ReportData } from '../game/types';
 
 interface PauseModalProps {
   returnToEditor: boolean;
+  graphicsQuality: GraphicsQuality;
+  showFps: boolean;
+  onChangeGraphicsQuality: (q: GraphicsQuality) => void;
+  onToggleShowFps: () => void;
   onResume: () => void;
   onOpenTutorial: () => void;
   onRestart: () => void;
@@ -13,6 +17,10 @@ interface PauseModalProps {
 
 export const PauseModal: React.FC<PauseModalProps> = ({
   returnToEditor,
+  graphicsQuality,
+  showFps,
+  onChangeGraphicsQuality,
+  onToggleShowFps,
   onResume,
   onOpenTutorial,
   onRestart,
@@ -36,6 +44,57 @@ export const PauseModal: React.FC<PauseModalProps> = ({
           >
             Resume Shift [Esc]
           </button>
+
+          {/* Live Graphics Quality & Optional FPS Readout */}
+          <div className="bg-[#0d141c] border border-[#2d4053] p-2.5 text-left space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[10px] font-mono-num font-bold uppercase tracking-wider text-[#9bb0c4]">
+                Graphics Quality
+              </span>
+              <div className="inline-flex border border-[#364a5e] bg-[#121b24]">
+                {(
+                  [
+                    { id: 'low', label: 'LOW' },
+                    { id: 'medium', label: 'MED' },
+                    { id: 'high', label: 'HIGH' },
+                  ] as Array<{ id: GraphicsQuality; label: string }>
+                ).map((opt) => {
+                  const active = graphicsQuality === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => onChangeGraphicsQuality(opt.id)}
+                      className={`px-2.5 py-1 text-[10px] font-mono-num font-bold uppercase cursor-pointer ${
+                        active
+                          ? 'bg-[#1a3342] text-[#7bf0f5]'
+                          : 'text-[#8ea5ba] hover:text-[#dce7f2] hover:bg-[#1a2531]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+            <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-[#1e2d3c]">
+              <span className="text-[10px] font-mono-num font-bold uppercase tracking-wider text-[#9bb0c4]">
+                FPS Counter
+              </span>
+              <button
+                type="button"
+                onClick={onToggleShowFps}
+                className={`px-2.5 py-1 text-[10px] font-mono-num font-bold uppercase border cursor-pointer ${
+                  showFps
+                    ? 'bg-[#142b21] border-[#39e58c] text-[#a3ffd0]'
+                    : 'bg-[#18222d] border-[#364a5e] text-[#8ea5ba]'
+                }`}
+              >
+                {showFps ? 'ON' : 'OFF'}
+              </button>
+            </div>
+          </div>
+
           <button
             onClick={onOpenTutorial}
             className="w-full py-3 min-h-[46px] text-xs font-display font-bold uppercase tracking-wider bg-[#152b36] hover:bg-[#1e3c4c] border-2 border-[#5ce1e6] text-[#c7fbff] cursor-pointer"
@@ -122,12 +181,12 @@ export const ReportModal: React.FC<ReportModalProps> = ({
             </div>
           </div>
           <div className="bg-[#0d1218] border-2 border-[#f5a623] px-3 py-1.5 text-right">
-            <div className="text-[10px] text-[#8fa4b8]">TOTAL BALANCE</div>
-            <div className="font-mono-num text-base font-black text-[#f5a623]">{report.totalAp} AP</div>
+            <div className="text-[10px] text-[#8fa4b8]">TOTAL CREDITS</div>
+            <div className="font-mono-num text-base font-black text-[#f5a623]">{report.totalAp} CR</div>
           </div>
         </div>
 
-        {/* AP Award Box */}
+        {/* Unified Shift Credits Ledger (earned every shift from survival time or tags) */}
         <div
           className={`p-3 border-2 mb-4 flex flex-wrap items-center justify-between gap-2 ${
             report.apEarned > 0
@@ -135,21 +194,23 @@ export const ReportModal: React.FC<ReportModalProps> = ({
               : 'bg-[#171e26] border-[#36495c]'
           }`}
         >
-          <div>
+          <div className="min-w-0">
             <div className="text-xs font-bold uppercase tracking-wider text-[#eef4fa]">
               {report.apEarned > 0
-                ? `SHIFT AWARD: +${report.apEarned} ACHIEVEMENT POINTS`
-                : 'NO AP AWARDED — WIN A SHIFT TO EARN LOCKER POINTS'}
+                ? `SHIFT PAYOUT: +${report.apEarned} CREDITS`
+                : 'SHIFT TOO SHORT (<10s) — NO CREDITS EARNED'}
             </div>
             {report.apParts.length > 0 && (
-              <div className="text-[11px] text-[#9effcb] mt-0.5">{report.apParts.join(' · ')}</div>
+              <div className="text-[11px] text-[#9effcb] mt-0.5 font-mono-num">
+                {report.apParts.join(' · ')}
+              </div>
             )}
           </div>
           <button
             onClick={onOpenLocker}
-            className="px-3 py-2 min-h-[42px] text-xs font-bold uppercase bg-[#1c2c38] hover:bg-[#283e4f] border-2 border-[#f5a623] text-[#ffd894] cursor-pointer"
+            className="px-3 py-2 min-h-[42px] text-xs font-display font-bold uppercase tracking-wider bg-[#1c2c38] hover:bg-[#283e4f] border-2 border-[#f5a623] text-[#ffd894] cursor-pointer shrink-0"
           >
-            Open Locker
+            Armory &amp; Perks
           </button>
         </div>
 
@@ -160,21 +221,23 @@ export const ReportModal: React.FC<ReportModalProps> = ({
             <div className="font-mono-num text-lg font-black text-[#eef4fa]">{report.peakMeter}%</div>
           </div>
           <div className="bg-[#0f161e] border border-[#36495c] p-2.5">
-            <div className="text-[10px] uppercase text-[#8fa4b8]">Shift Elapsed</div>
+            <div className="text-[10px] uppercase text-[#8fa4b8]">
+              {report.role === 'hider' ? 'Survival Time' : 'Shift Elapsed'}
+            </div>
             <div className="font-mono-num text-lg font-black text-[#eef4fa]">
               {report.stats.shiftElapsed.toFixed(1)}s
             </div>
           </div>
           <div className="bg-[#0f161e] border border-[#36495c] p-2.5">
-            <div className="text-[10px] uppercase text-[#8fa4b8]">Eliminations</div>
+            <div className="text-[10px] uppercase text-[#8fa4b8]">Tags / Eliminations</div>
             <div className="font-mono-num text-lg font-black text-[#ff4d4f]">
               {report.stats.eliminations} / 5
             </div>
           </div>
           <div className="bg-[#0f161e] border border-[#36495c] p-2.5">
-            <div className="text-[10px] uppercase text-[#8fa4b8]">Thermal Pings</div>
+            <div className="text-[10px] uppercase text-[#8fa4b8]">Perks / Events</div>
             <div className="font-mono-num text-lg font-black text-[#5ce1e6]">
-              {report.stats.thermalPings}
+              {report.stats.perksUsed} / {report.stats.eventsSurvived}
             </div>
           </div>
           <div className="bg-[#0f161e] border border-[#36495c] p-2.5">
@@ -185,12 +248,12 @@ export const ReportModal: React.FC<ReportModalProps> = ({
           </div>
           <div className="bg-[#0f161e] border border-[#36495c] p-2.5">
             <div className="text-[10px] uppercase text-[#8fa4b8]">
-              {report.role === 'hider' ? 'Time Concealed' : 'Spotted Entries'}
+              {report.role === 'hider' ? 'Time Concealed' : 'Thermal Pings'}
             </div>
             <div className="font-mono-num text-lg font-black text-[#eef4fa]">
               {report.role === 'hider'
                 ? `${report.stats.timeHidden.toFixed(1)}s`
-                : report.stats.spottedEntries}
+                : report.stats.thermalPings}
             </div>
           </div>
         </div>

@@ -1,12 +1,20 @@
 import {
+  ACTIVE_PERKS,
+  ActivePerkId,
+  ALL_PERKS,
+  DEFAULT_UNLOCKED_PERKS,
   DIRS,
   FLOOR_HEIGHT,
   GRID,
   MapBlueprint,
   MapId,
   MapStyle,
+  PASSIVE_PERKS,
+  PassivePerkId,
   PathNode,
+  PerkId,
   ProgressData,
+  SavedCustomMap,
   TileType,
   TowerDeckCell,
   UpperTileType,
@@ -1964,49 +1972,337 @@ function decodeGridRle(str: string, fallbackVal = 0): number[][] | null {
   return out;
 }
 
+export function cloneBlueprint(bp: MapBlueprint): MapBlueprint {
+  return {
+    tiles: bp.tiles.map((row) => [...row]),
+    meta: bp.meta.map((row) => [...row]),
+    upperTiles: bp.upperTiles.map((row) => [...row]),
+    upperMeta: bp.upperMeta.map((row) => [...row]),
+    style: bp.style,
+    name: bp.name,
+    seekerSpawn: { x: bp.seekerSpawn.x, z: bp.seekerSpawn.z },
+    hiderSpawn: { x: bp.hiderSpawn.x, z: bp.hiderSpawn.z },
+  };
+}
+
+interface EncodedMapRle {
+  tiles: string;
+  meta: string;
+  upperTiles: string;
+  upperMeta: string;
+  style: MapStyle;
+  name: string;
+  seekerSpawn: { x: number; z: number };
+  hiderSpawn: { x: number; z: number };
+}
+
+function encodeBlueprintRle(bp: MapBlueprint): EncodedMapRle {
+  return {
+    tiles: encodeGridRle(bp.tiles),
+    meta: encodeGridRle(bp.meta),
+    upperTiles: encodeGridRle(bp.upperTiles),
+    upperMeta: encodeGridRle(bp.upperMeta),
+    style: bp.style,
+    name: bp.name,
+    seekerSpawn: { x: bp.seekerSpawn.x, z: bp.seekerSpawn.z },
+    hiderSpawn: { x: bp.hiderSpawn.x, z: bp.hiderSpawn.z },
+  };
+}
+
+function decodeBlueprintRle(cm: Partial<EncodedMapRle> | null | undefined): MapBlueprint | null {
+  if (!cm || typeof cm.tiles !== 'string' || typeof cm.meta !== 'string') return null;
+  const tiles = decodeGridRle(cm.tiles, TileType.FLOOR);
+  const meta = decodeGridRle(cm.meta, 1);
+  const upperTiles =
+    typeof cm.upperTiles === 'string' && cm.upperTiles.length > 0
+      ? decodeGridRle(cm.upperTiles, UpperTileType.EMPTY)
+      : Array.from({ length: GRID }, () => new Array<number>(GRID).fill(UpperTileType.EMPTY));
+  const upperMeta =
+    typeof cm.upperMeta === 'string' && cm.upperMeta.length > 0
+      ? decodeGridRle(cm.upperMeta, 0)
+      : Array.from({ length: GRID }, () => new Array<number>(GRID).fill(0));
+  if (!tiles || !meta || !upperTiles || !upperMeta) return null;
+  const validStyles: MapStyle[] = ['chem', 'ammonia', 'food', 'dairy'];
+  const loadedStyle: MapStyle = cm.style && validStyles.includes(cm.style) ? cm.style : 'chem';
+  const clampSpawn = (sp: { x?: number; z?: number } | undefined, fallback: { x: number; z: number }) => ({
+    x: Math.max(2, Math.min(GRID - 3, Math.round(typeof sp?.x === 'number' ? sp.x : fallback.x))),
+    z: Math.max(2, Math.min(GRID - 3, Math.round(typeof sp?.z === 'number' ? sp.z : fallback.z))),
+  });
+  return {
+    tiles,
+    meta,
+    upperTiles,
+    upperMeta,
+    style: loadedStyle,
+    name: typeof cm.name === 'string' && cm.name.trim() ? cm.name.trim().slice(0, 40) : 'Custom 64×64 Plant',
+    seekerSpawn: clampSpawn(cm.seekerSpawn, DEFAULT_SEEKER_SPAWN),
+    hiderSpawn: clampSpawn(cm.hiderSpawn, DEFAULT_HIDER_SPAWN),
+  };
+}
+
+const MAX_TILE_ID = TileType.FARM_TRACTOR;
+const MAX_UPPER_ID = UpperTileType.UPPER_SIGN;
+
+export function serializeMapToJson(bp: MapBlueprint): string {
+  const formatMatrix = (mat: number[][]): string =>
+    '[\n' + mat.map((row) => '    [' + row.join(',') + ']').join(',\n') + '\n  ]';
+  return (
+    '{\n' +
+    `  "version": 1,\n` +
+    `  "size": ${GRID},\n` +
+    `  "name": ${JSON.stringify(bp.name || 'Custom 64×64 Plant')},\n` +
+    `  "style": ${JSON.stringify(bp.style)},\n` +
+    `  "seekerSpawn": { "x": ${bp.seekerSpawn.x}, "z": ${bp.seekerSpawn.z} },\n` +
+    `  "hiderSpawn": { "x": ${bp.hiderSpawn.x}, "z": ${bp.hiderSpawn.z} },\n` +
+    `  "tiles": ${formatMatrix(bp.tiles)},\n` +
+    `  "meta": ${formatMatrix(bp.meta)},\n` +
+    `  "upperTiles": ${formatMatrix(bp.upperTiles)}\n` +
+    '}'
+  );
+}
+
+export interface ParsedMapJsonResult {
+  ok: boolean;
+  map?: MapBlueprint;
+  error?: string;
+  connected?: boolean;
+}
+
+export function parseMapFromJson(rawText: string): ParsedMapJsonResult {
+  const trimmed = rawText.trim();
+  if (!trimmed) {
+    return { ok: false, error: 'Paste a 64×64 facility JSON string first.' };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch (err) {
+    return { ok: false, error: `Invalid JSON syntax: ${err instanceof Error ? err.message : 'parse error'}` };
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { ok: false, error: 'Root JSON value must be an object.' };
+  }
+  const obj = parsed as Record<string, unknown>;
+  if (obj.version !== undefined && obj.version !== 1) {
+    return { ok: false, error: `Unsupported blueprint version "${String(obj.version)}". Expected version 1.` };
+  }
+  if (obj.size !== undefined && obj.size !== GRID) {
+    return { ok: false, error: `Unsupported grid size "${String(obj.size)}". Only 64×64 layouts are supported.` };
+  }
+
+  const validateMatrix = (
+    src: unknown,
+    label: string,
+    minVal: number,
+    maxVal: number,
+    optionalFallback?: number,
+  ): { grid?: number[][]; error?: string } => {
+    if (src === undefined && optionalFallback !== undefined) {
+      return {
+        grid: Array.from({ length: GRID }, () => Array<number>(GRID).fill(optionalFallback)),
+      };
+    }
+    if (!Array.isArray(src) || src.length !== GRID) {
+      return { error: `"${label}" must be a ${GRID}-row array.` };
+    }
+    const out: number[][] = [];
+    for (let z = 0; z < GRID; z++) {
+      const row = src[z];
+      if (!Array.isArray(row) || row.length !== GRID) {
+        return { error: `"${label}" row ${z} must have exactly ${GRID} columns.` };
+      }
+      const cleanRow: number[] = new Array(GRID);
+      for (let x = 0; x < GRID; x++) {
+        const v = row[x];
+        if (typeof v !== 'number' || !Number.isInteger(v) || v < minVal || v > maxVal) {
+          return { error: `"${label}" contains invalid ID (${String(v)}) at (${x}, ${z}).` };
+        }
+        cleanRow[x] = v;
+      }
+      out.push(cleanRow);
+    }
+    return { grid: out };
+  };
+
+  const tRes = validateMatrix(obj.tiles, 'tiles', 0, MAX_TILE_ID);
+  if (!tRes.grid) return { ok: false, error: tRes.error };
+  const mRes = validateMatrix(obj.meta, 'meta', 0, 3, 1);
+  if (!mRes.grid) return { ok: false, error: mRes.error };
+  const uRes = validateMatrix(obj.upperTiles, 'upperTiles', 0, MAX_UPPER_ID, UpperTileType.EMPTY);
+  if (!uRes.grid) return { ok: false, error: uRes.error };
+  const umRes = validateMatrix(obj.upperMeta, 'upperMeta', 0, 3, 0);
+  if (!umRes.grid) return { ok: false, error: umRes.error };
+
+  const parseSpawn = (raw: unknown, label: string, fallback: { x: number; z: number }) => {
+    if (raw === undefined) return { spawn: { ...fallback } };
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      return { error: `"${label}" must be an object with integer { x, z } coordinates.` };
+    }
+    const r = raw as Record<string, unknown>;
+    if (
+      typeof r.x !== 'number' ||
+      typeof r.z !== 'number' ||
+      !Number.isInteger(r.x) ||
+      !Number.isInteger(r.z) ||
+      r.x < 1 ||
+      r.x > GRID - 2 ||
+      r.z < 1 ||
+      r.z > GRID - 2
+    ) {
+      return { error: `"${label}" coordinates must be integers within 1..${GRID - 2}.` };
+    }
+    return { spawn: { x: r.x, z: r.z } };
+  };
+
+  const ssRes = parseSpawn(obj.seekerSpawn, 'seekerSpawn', DEFAULT_SEEKER_SPAWN);
+  if (!ssRes.spawn) return { ok: false, error: ssRes.error };
+  const hsRes = parseSpawn(obj.hiderSpawn, 'hiderSpawn', DEFAULT_HIDER_SPAWN);
+  if (!hsRes.spawn) return { ok: false, error: hsRes.error };
+
+  // Enforce clean solid perimeter border and walkable spawn tiles
+  for (let i = 0; i < GRID; i++) {
+    tRes.grid[0][i] = TileType.WALL;
+    tRes.grid[GRID - 1][i] = TileType.WALL;
+    tRes.grid[i][0] = TileType.WALL;
+    tRes.grid[i][GRID - 1] = TileType.WALL;
+  }
+  if (isSolidTile(tRes.grid[ssRes.spawn.z][ssRes.spawn.x])) {
+    tRes.grid[ssRes.spawn.z][ssRes.spawn.x] = TileType.FLOOR;
+  }
+  if (isSolidTile(tRes.grid[hsRes.spawn.z][hsRes.spawn.x])) {
+    tRes.grid[hsRes.spawn.z][hsRes.spawn.x] = TileType.FLOOR;
+  }
+
+  const validStyles: MapStyle[] = ['chem', 'ammonia', 'food', 'dairy'];
+  const style: MapStyle =
+    typeof obj.style === 'string' && validStyles.includes(obj.style as MapStyle)
+      ? (obj.style as MapStyle)
+      : 'chem';
+  const name =
+    typeof obj.name === 'string' && obj.name.trim()
+      ? obj.name.trim().slice(0, 40)
+      : 'Imported 64×64 Plant';
+
+  const map: MapBlueprint = {
+    tiles: tRes.grid,
+    meta: mRes.grid,
+    upperTiles: uRes.grid,
+    upperMeta: umRes.grid,
+    style,
+    name,
+    seekerSpawn: ssRes.spawn,
+    hiderSpawn: hsRes.spawn,
+  };
+  const connected = validateMapConnectivity(map.tiles, map.seekerSpawn, map.hiderSpawn);
+  return { ok: true, map, connected };
+}
+
+function sanitizeUnlockedPerks(raw: unknown): PerkId[] {
+  const validIds = new Set<string>(ALL_PERKS.map((p) => p.id));
+  const out = new Set<PerkId>(DEFAULT_UNLOCKED_PERKS);
+  if (Array.isArray(raw)) {
+    for (const id of raw) {
+      if (typeof id === 'string' && validIds.has(id)) out.add(id as PerkId);
+    }
+  }
+  return Array.from(out);
+}
+
+function sanitizeActivePerk(raw: unknown, unlocked: PerkId[]): ActivePerkId {
+  const validActive = new Set<string>(ACTIVE_PERKS.map((p) => p.id));
+  if (typeof raw === 'string' && validActive.has(raw) && unlocked.includes(raw as PerkId)) {
+    return raw as ActivePerkId;
+  }
+  return 'adrenaline_overdrive';
+}
+
+function sanitizePassivePerk(raw: unknown, unlocked: PerkId[]): PassivePerkId {
+  const validPassive = new Set<string>(PASSIVE_PERKS.map((p) => p.id));
+  if (typeof raw === 'string' && validPassive.has(raw) && unlocked.includes(raw as PerkId)) {
+    return raw as PassivePerkId;
+  }
+  return 'kinetic_recovery';
+}
+
 export function loadProgress(): ProgressData {
+  const starterMap = buildStarterCustomMap();
+  const starterSlot: SavedCustomMap = {
+    id: 'slot_starter',
+    name: starterMap.name,
+    updatedAt: Date.now(),
+    map: cloneBlueprint(starterMap),
+  };
   const def: ProgressData = {
     ap: 150,
     unlockedOutfits: ['standard'],
     unlockedPalettes: ['amber'],
     equippedOutfit: 'standard',
     equippedPalette: 'amber',
+    unlockedPerks: [...DEFAULT_UNLOCKED_PERKS],
+    equippedActivePerk: 'adrenaline_overdrive',
+    equippedPassivePerk: 'kinetic_recovery',
     tutorialSeen: false,
-    customMap: buildStarterCustomMap(),
+    graphicsQuality: 'medium',
+    showFps: false,
+    customMap: starterMap,
+    savedCustomMaps: [starterSlot],
+    activeCustomMapId: starterSlot.id,
   };
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
+      const unlockedPerks = sanitizeUnlockedPerks(parsed.unlockedPerks);
+      const gq = parsed.graphicsQuality;
+      const validQuality = gq === 'low' || gq === 'medium' || gq === 'high' ? gq : 'medium';
       const merged: ProgressData = {
-        ap: typeof parsed.ap === 'number' ? parsed.ap : def.ap,
+        ap: typeof parsed.credits === 'number' ? parsed.credits : typeof parsed.ap === 'number' ? parsed.ap : def.ap,
         unlockedOutfits: Array.isArray(parsed.unlockedOutfits) ? parsed.unlockedOutfits : def.unlockedOutfits,
         unlockedPalettes: Array.isArray(parsed.unlockedPalettes) ? parsed.unlockedPalettes : def.unlockedPalettes,
         equippedOutfit: typeof parsed.equippedOutfit === 'string' ? parsed.equippedOutfit : def.equippedOutfit,
         equippedPalette: typeof parsed.equippedPalette === 'string' ? parsed.equippedPalette : def.equippedPalette,
+        unlockedPerks,
+        equippedActivePerk: sanitizeActivePerk(parsed.equippedActivePerk, unlockedPerks),
+        equippedPassivePerk: sanitizePassivePerk(parsed.equippedPassivePerk, unlockedPerks),
         tutorialSeen: Boolean(parsed.tutorialSeen),
+        graphicsQuality: validQuality,
+        showFps: Boolean(parsed.showFps),
         customMap: def.customMap,
+        savedCustomMaps: [],
+        activeCustomMapId: typeof parsed.activeCustomMapId === 'string' ? parsed.activeCustomMapId : null,
       };
       if (parsed.customMapRle) {
-        const cm = parsed.customMapRle;
-        const tiles = decodeGridRle(cm.tiles, TileType.FLOOR);
-        const meta = decodeGridRle(cm.meta, 1);
-        const upperTiles = decodeGridRle(cm.upperTiles, UpperTileType.EMPTY);
-        const upperMeta = decodeGridRle(cm.upperMeta, 0);
-        if (tiles && meta && upperTiles && upperMeta) {
-          const validStyles: MapStyle[] = ['chem', 'ammonia', 'food', 'dairy'];
-          const loadedStyle: MapStyle = validStyles.includes(cm.style) ? cm.style : 'chem';
-          merged.customMap = {
-            tiles,
-            meta,
-            upperTiles,
-            upperMeta,
-            style: loadedStyle,
-            name: typeof cm.name === 'string' ? cm.name : 'Custom 64×64 Plant',
-            seekerSpawn: cm.seekerSpawn || { ...DEFAULT_SEEKER_SPAWN },
-            hiderSpawn: cm.hiderSpawn || { ...DEFAULT_HIDER_SPAWN },
-          };
+        const decoded = decodeBlueprintRle(parsed.customMapRle);
+        if (decoded) merged.customMap = decoded;
+      }
+      if (Array.isArray(parsed.savedCustomMapsRle)) {
+        for (const item of parsed.savedCustomMapsRle) {
+          if (!item || typeof item !== 'object') continue;
+          const decoded = decodeBlueprintRle(item.mapRle);
+          if (decoded && typeof item.id === 'string') {
+            merged.savedCustomMaps.push({
+              id: item.id,
+              name: typeof item.name === 'string' && item.name.trim() ? item.name.trim() : decoded.name,
+              updatedAt: typeof item.updatedAt === 'number' ? item.updatedAt : Date.now(),
+              map: decoded,
+            });
+          }
         }
+      }
+      if (merged.savedCustomMaps.length === 0) {
+        const migrated: SavedCustomMap = {
+          id: 'slot_starter',
+          name: merged.customMap.name,
+          updatedAt: Date.now(),
+          map: cloneBlueprint(merged.customMap),
+        };
+        merged.savedCustomMaps = [migrated];
+        merged.activeCustomMapId = migrated.id;
+      } else if (
+        !merged.activeCustomMapId ||
+        !merged.savedCustomMaps.some((s) => s.id === merged.activeCustomMapId)
+      ) {
+        merged.activeCustomMapId = merged.savedCustomMaps[0].id;
       }
       return merged;
     }
@@ -2036,21 +2332,25 @@ export function saveProgress(prog: ProgressData): void {
   try {
     const payload = {
       ap: prog.ap,
+      credits: prog.ap,
       unlockedOutfits: prog.unlockedOutfits,
       unlockedPalettes: prog.unlockedPalettes,
       equippedOutfit: prog.equippedOutfit,
       equippedPalette: prog.equippedPalette,
+      unlockedPerks: prog.unlockedPerks,
+      equippedActivePerk: prog.equippedActivePerk,
+      equippedPassivePerk: prog.equippedPassivePerk,
       tutorialSeen: prog.tutorialSeen,
-      customMapRle: {
-        tiles: encodeGridRle(prog.customMap.tiles),
-        meta: encodeGridRle(prog.customMap.meta),
-        upperTiles: encodeGridRle(prog.customMap.upperTiles),
-        upperMeta: encodeGridRle(prog.customMap.upperMeta),
-        style: prog.customMap.style,
-        name: prog.customMap.name,
-        seekerSpawn: prog.customMap.seekerSpawn,
-        hiderSpawn: prog.customMap.hiderSpawn,
-      },
+      graphicsQuality: prog.graphicsQuality ?? 'medium',
+      showFps: Boolean(prog.showFps),
+      activeCustomMapId: prog.activeCustomMapId,
+      customMapRle: encodeBlueprintRle(prog.customMap),
+      savedCustomMapsRle: (prog.savedCustomMaps || []).slice(0, 12).map((slot) => ({
+        id: slot.id,
+        name: slot.name,
+        updatedAt: slot.updatedAt,
+        mapRle: encodeBlueprintRle(slot.map),
+      })),
     };
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
   } catch {

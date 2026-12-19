@@ -3,6 +3,7 @@ import { SFX } from '../game/audio';
 import {
   ENDGAME_BOOST_TIME,
   GameState,
+  getActivePerkSpec,
   HudSnapshot,
   ShiftConfig,
   STUN_COOLDOWN,
@@ -42,6 +43,7 @@ interface GameHudProps {
   onSprintHeld: (held: boolean) => void;
   onTriggerPulse: () => void;
   onTriggerStun: () => void;
+  onTriggerPerk: () => void;
   onCycleSpectate: (delta: number) => void;
   onTakeControl: () => void;
   onDpadPointerDown: (e: React.PointerEvent<HTMLDivElement>) => void;
@@ -73,6 +75,7 @@ export const GameHud: React.FC<GameHudProps> = ({
   onSprintHeld,
   onTriggerPulse,
   onTriggerStun,
+  onTriggerPerk,
   onCycleSpectate,
   onTakeControl,
   onDpadPointerDown,
@@ -98,6 +101,28 @@ export const GameHud: React.FC<GameHudProps> = ({
         <div
           className="pointer-events-none fixed inset-0 z-[15] bg-white transition-opacity duration-75 ease-linear"
           style={{ opacity: stunWhiteOpacity }}
+        />
+      )}
+
+      {/* Toxic Gas Leak Respirator Haze Vignette (no backdrop-blur over WebGL) */}
+      {isPlaying && hud.inToxicGas && (
+        <div
+          className="pointer-events-none fixed inset-0 z-[11]"
+          style={{
+            background:
+              'radial-gradient(circle at center, rgba(132, 230, 53, 0.08) 32%, rgba(28, 72, 16, 0.52) 100%)',
+            boxShadow: 'inset 0 0 68px rgba(163, 230, 53, 0.35)',
+          }}
+        />
+      )}
+
+      {/* Power Brownout Emergency Amber Perimeter Cue */}
+      {isPlaying && hud.inPowerBrownout && !hud.inToxicGas && (
+        <div
+          className="pointer-events-none fixed inset-0 z-[11]"
+          style={{
+            boxShadow: 'inset 0 0 72px rgba(245, 166, 35, 0.16)',
+          }}
         />
       )}
 
@@ -142,7 +167,7 @@ export const GameHud: React.FC<GameHudProps> = ({
           )}
           {!hud.pointerLocked && !touchControls && (
             <div className="mt-3 hidden sm:block bg-[#101821]/90 border border-[#36495c] px-3 py-1 text-[11px] text-[#9bb0c4]">
-              Click viewport for mouse look · [Space] Jump · [Shift] Sprint
+              Click viewport for mouse look · [Space] Jump · [Shift] Sprint · [G] Perk
               {config.role === 'hider' ? ' · [V] 1st/3rd · Scroll Zoom' : ''} · [M] Map · [Esc] Pause
             </div>
           )}
@@ -382,6 +407,35 @@ export const GameHud: React.FC<GameHudProps> = ({
               {config.role === 'hider'
                 ? `FINAL 30s RADAR PING — YOUR LOCATION IS VISIBLE ON SEEKER MINIMAP (${hud.endgameRevealTimer.toFixed(1)}s)`
                 : `ENDGAME RADAR ACTIVE — ALL SURVIVING HIDERS ON MINIMAP (${hud.endgameRevealTimer.toFixed(1)}s)`}
+            </div>
+          )}
+
+          {/* Dynamic Shift Event Banner (Warning / Active) */}
+          {hud.eventPhase !== 'idle' && hud.eventType && (
+            <div
+              className={`px-3.5 py-1 text-[10px] sm:text-xs font-mono-num font-bold tracking-wider uppercase text-center border-2 ${
+                hud.eventPhase === 'warning'
+                  ? 'bg-[#2b200c]/95 border-[#f5a623] text-[#ffe5ad]'
+                  : hud.eventType === 'toxic_gas'
+                    ? 'bg-[#1a2b10]/96 border-[#a3e635] text-[#e6ffba]'
+                    : hud.eventType === 'steam_blowout'
+                      ? 'bg-[#102933]/96 border-[#5ce1e6] text-[#d6fdff]'
+                      : 'bg-[#281b0c]/96 border-[#f5a623] text-[#ffe1a3]'
+              }`}
+            >
+              {hud.eventPhase === 'warning'
+                ? `ALERT · ${
+                    hud.eventType === 'toxic_gas'
+                      ? 'TOXIC GAS LEAK'
+                      : hud.eventType === 'steam_blowout'
+                        ? 'STEAM PRESSURE BLOWOUT'
+                        : 'POWER BROWNOUT'
+                  } IN ${hud.eventTimer.toFixed(1)}s · ${hud.eventSector}`
+                : hud.eventType === 'toxic_gas'
+                  ? `TOXIC GAS LEAK · ${hud.eventSector} (${hud.eventTimer.toFixed(1)}s) — SLOWS & DRAWS SEEKER`
+                  : hud.eventType === 'steam_blowout'
+                    ? `STEAM PRESSURE BLOWOUT (${hud.eventTimer.toFixed(1)}s) — VENTS SURGING · LOW VISIBILITY`
+                    : `POWER BROWNOUT (${hud.eventTimer.toFixed(1)}s) — LOW LIGHT · PLC OFFLINE`}
             </div>
           )}
           {isSeekerStunned && (
@@ -740,6 +794,62 @@ export const GameHud: React.FC<GameHudProps> = ({
                 </div>
               </button>
             )}
+
+            {/* [G] Active Tactical Perk Button */}
+            {(() => {
+              const spec = getActivePerkSpec(hud.activePerkId);
+              const maxCd = Math.max(1, spec.cooldown || 30);
+              const maxDur = Math.max(1, spec.duration || 5);
+              const isRunning = hud.activePerkTimer > 0;
+              const onCd = hud.activePerkCd > 0;
+              const pct = isRunning
+                ? Math.min(100, (hud.activePerkTimer / maxDur) * 100)
+                : onCd
+                  ? Math.max(0, Math.min(100, ((maxCd - hud.activePerkCd) / maxCd) * 100))
+                  : 100;
+              return (
+                <button
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    if (hud.activePerkReady) onTriggerPerk();
+                  }}
+                  disabled={!hud.activePerkReady}
+                  style={{ touchAction: 'none' }}
+                  title={`${spec.name}: ${spec.desc} (Passive: ${hud.passivePerkName})`}
+                  className={`relative overflow-hidden min-h-[48px] min-w-[124px] px-3 py-1.5 border-2 text-xs font-bold uppercase tracking-wider cursor-pointer ${
+                    isRunning
+                      ? 'bg-[#1a3324]/95 border-[#39e58c] text-[#d2ffea]'
+                      : hud.activePerkReady
+                        ? 'bg-[#2a200e]/95 active:bg-[#3d2f14] border-[#f5a623] text-[#ffe5b0]'
+                        : 'bg-[#151e27]/90 border-[#36495c] text-[#7c92a6] cursor-not-allowed'
+                  }`}
+                >
+                  {(isRunning || onCd) && (
+                    <div
+                      className={`absolute inset-y-0 left-0 pointer-events-none ${
+                        isRunning ? 'bg-[#39e58c]/28' : 'bg-[#f5a623]/18'
+                      }`}
+                      style={{ width: `${pct}%` }}
+                    />
+                  )}
+                  <div className="relative text-[10px] opacity-85 truncate max-w-[140px]">
+                    {touchControls ? hud.activePerkName : `[G] ${hud.activePerkName}`}
+                  </div>
+                  <div className="relative font-mono-num text-[11px]">
+                    {isRunning
+                      ? `ACTIVE ${hud.activePerkTimer.toFixed(1)}s`
+                      : onCd
+                        ? `CD ${hud.activePerkCd.toFixed(1)}s`
+                        : 'READY'}
+                  </div>
+                </button>
+              );
+            })()}
+          </div>
+
+          {/* Subtle Passive Perk Readout */}
+          <div className="pointer-events-none text-[10px] font-mono-num uppercase tracking-wider text-[#9bb8cc]">
+            PASSIVE: <span className="text-[#39e58c] font-bold">{hud.passivePerkName}</span>
           </div>
 
           {/* Primary Bottom Row: Interact + Jump + Sprint */}

@@ -19,6 +19,11 @@ const KEYBOARD_BINDINGS: Array<{ keys: string[]; action: string; note: string }>
     action: 'Stun / Thermal Pulse',
     note: 'Hider: 3.5m stun (3.5s, 2:00 CD) · Seeker: sonar scan',
   },
+  {
+    keys: ['G'],
+    action: 'Active Tactical Perk',
+    note: 'Trigger equipped Active Perk (Overdrive, Shroud, Flare, or Turbo Vent)',
+  },
   { keys: ['M'], action: 'Plant Minimap', note: 'Toggle radar · click LOCAL / 64×64 to zoom' },
   { keys: ['Esc'], action: 'Pause Menu', note: 'Pause shift or reopen this controls guide' },
 ];
@@ -250,9 +255,11 @@ export const TutorialOverlay: React.FC<TutorialOverlayProps> = ({
           <div className="p-3 bg-[#0c1820] border border-[#2a495c] text-xs text-[#b8d4e6] flex flex-wrap items-center justify-between gap-2">
             <span>
               <strong className="text-[#f5a623]">Tip:</strong> Climb yellow stairs to{' '}
-              <strong className="text-[#5ce1e6]">Floor 1 Catwalks</strong>, wade shallow pond banks
-              carefully (splashes alert Seekers), and check the{' '}
-              <strong className="text-[#39e58c]">Minimap</strong> to navigate the 64×64 plant.
+              <strong className="text-[#5ce1e6]">Floor 1 Catwalks</strong>, fire your{' '}
+              <strong className="text-[#39e58c]">[G] Active Perk</strong> during{' '}
+              <strong className="text-[#f5a623]">Toxic Gas Leaks</strong> or{' '}
+              <strong className="text-[#5ce1e6]">Power Brownouts</strong>, and spend Shift Credits
+              in Locker &amp; Perks.
             </span>
           </div>
         </div>

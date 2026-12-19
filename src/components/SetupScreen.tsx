@@ -1,6 +1,20 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { SFX } from '../game/audio';
-import { DIFFS, DifficultyId, MapId, Role, ShiftConfig } from '../game/types';
+import {
+  ACTIVE_PERKS,
+  ActivePerkId,
+  DIFFS,
+  DifficultyId,
+  getActivePerkSpec,
+  getPassivePerkSpec,
+  GraphicsQuality,
+  MapId,
+  PASSIVE_PERKS,
+  PassivePerkId,
+  ProgressData,
+  Role,
+  ShiftConfig,
+} from '../game/types';
 import {
   FLOORS_PONDS_GUIDE,
   getMapLegend,
@@ -15,6 +29,7 @@ type GuideTab = 'units' | 'terrain' | 'rules';
 interface SetupScreenProps {
   step: SetupStep;
   config: ShiftConfig;
+  progress: ProgressData;
   ap: number;
   previewUrls: Record<number, string>;
   mapThumbnails: Partial<Record<MapId, string>>;
@@ -23,28 +38,34 @@ interface SetupScreenProps {
   touchControls: boolean;
   onChangeStep: (next: SetupStep) => void;
   onUpdateConfig: (partial: Partial<ShiftConfig>) => void;
+  onEquipActivePerk: (id: ActivePerkId) => void;
+  onEquipPassivePerk: (id: PassivePerkId) => void;
+  onSelectCustomSlot: (slotId: string) => void;
   onHoverMap: (mapId: MapId | null) => void;
   onRequestMapThumbnails: () => void;
   onBackToWelcome: () => void;
   onStartShift: () => void;
   onOpenTutorial: () => void;
-  onOpenLocker: () => void;
+  onOpenLocker: (tab?: 'perks' | 'outfits' | 'colors') => void;
   onOpenEditor: () => void;
   onToggleTouch: () => void;
   onToggleCrt: () => void;
   onToggleMute: () => void;
   onToggleMusic: () => void;
+  onChangeGraphicsQuality: (q: GraphicsQuality) => void;
+  onToggleShowFps: () => void;
 }
 
 const STEPS: Array<{ id: SetupStep; num: string; label: string }> = [
   { id: 'role', num: '01', label: 'Choose Role' },
   { id: 'map', num: '02', label: 'Choose Map' },
-  { id: 'difficulty', num: '03', label: 'Difficulty' },
+  { id: 'difficulty', num: '03', label: 'Loadout & Tier' },
 ];
 
 export const SetupScreen: React.FC<SetupScreenProps> = ({
   step,
   config,
+  progress,
   ap,
   previewUrls,
   mapThumbnails,
@@ -53,6 +74,9 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
   touchControls,
   onChangeStep,
   onUpdateConfig,
+  onEquipActivePerk,
+  onEquipPassivePerk,
+  onSelectCustomSlot,
   onHoverMap,
   onRequestMapThumbnails,
   onBackToWelcome,
@@ -64,6 +88,8 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
   onToggleCrt,
   onToggleMute,
   onToggleMusic,
+  onChangeGraphicsQuality,
+  onToggleShowFps,
 }) => {
   const [guideTab, setGuideTab] = useState<GuideTab>('rules');
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
@@ -150,21 +176,64 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
                   ? 'CHOOSE YOUR ROLE'
                   : step === 'map'
                     ? 'CHOOSE PROCESS FACILITY (ALL 7 MAPS)'
-                    : 'CHOOSE DIFFICULTY LEVEL'}
+                    : 'LOADOUT, SHIFT EVENTS & DIFFICULTY'}
               </h1>
             </div>
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">
             <div className="px-3 py-1 bg-[#141f2a] border border-[#f5a623]/75 text-right">
-              <div className="text-[9px] uppercase tracking-widest text-[#8ea5ba]">BALANCE</div>
-              <div className="font-mono-num text-sm font-black text-[#f5a623]">{ap} AP</div>
+              <div className="text-[9px] uppercase tracking-widest text-[#8ea5ba]">CREDITS</div>
+              <div className="font-mono-num text-sm font-black text-[#f5a623]">{ap} CR</div>
             </div>
             <button
               onClick={onOpenTutorial}
               className="px-3 py-2 text-xs font-bold uppercase tracking-wider bg-[#162936] hover:bg-[#1e3a4c] border border-[#5ce1e6] text-[#c7fbff] cursor-pointer"
             >
               Controls
+            </button>
+            <div
+              className="inline-flex items-stretch border border-[#364a5e] bg-[#121b24]"
+              role="group"
+              aria-label="Graphics quality preset"
+            >
+              <span className="px-2 py-2 text-[10px] font-mono-num font-bold uppercase tracking-wider text-[#8ea5ba] border-r border-[#2b3c4d] flex items-center">
+                GFX
+              </span>
+              {(
+                [
+                  { id: 'low', label: 'LOW' },
+                  { id: 'medium', label: 'MED' },
+                  { id: 'high', label: 'HIGH' },
+                ] as Array<{ id: GraphicsQuality; label: string }>
+              ).map((opt) => {
+                const active = (config.graphicsQuality ?? 'medium') === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => onChangeGraphicsQuality(opt.id)}
+                    className={`px-2 py-2 text-[11px] font-mono-num font-bold uppercase cursor-pointer transition-colors ${
+                      active
+                        ? 'bg-[#1a3342] text-[#7bf0f5]'
+                        : 'bg-transparent text-[#8ea5ba] hover:text-[#dce7f2] hover:bg-[#1a2531]'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+            <button
+              type="button"
+              onClick={onToggleShowFps}
+              className={`px-2.5 py-2 text-xs font-mono-num font-bold uppercase border cursor-pointer ${
+                config.showFps
+                  ? 'bg-[#142b21] border-[#39e58c] text-[#a3ffd0]'
+                  : 'bg-[#18222d] border-[#364a5e] text-[#8ea5ba]'
+              }`}
+            >
+              FPS: {config.showFps ? 'ON' : 'OFF'}
             </button>
             <button
               onClick={onToggleTouch}
@@ -489,16 +558,37 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
                       </div>
 
                       {m.id === 'custom' && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onOpenEditor();
-                          }}
-                          className="w-full mt-1 py-1.5 px-2 text-[10px] font-display font-bold uppercase tracking-wider bg-[#152836] hover:bg-[#1e3a4e] border border-[#5ce1e6] text-[#c7fbff] cursor-pointer"
-                        >
-                          Open 64×64 Level Editor →
-                        </button>
+                        <div className="space-y-1.5 mt-1" onClick={(e) => e.stopPropagation()}>
+                          {progress.savedCustomMaps.length > 0 && (
+                            <select
+                              aria-label="Select saved 64x64 custom facility"
+                              value={progress.activeCustomMapId ?? ''}
+                              onChange={(e) => {
+                                if (e.target.value) {
+                                  onSelectCustomSlot(e.target.value);
+                                  onUpdateConfig({ mapId: 'custom' });
+                                }
+                              }}
+                              className="w-full py-1 px-2 text-[11px] font-mono-num bg-[#0c141d] border border-[#3a5269] text-[#dce8f5] cursor-pointer"
+                            >
+                              {progress.savedCustomMaps.map((slot) => (
+                                <option key={slot.id} value={slot.id}>
+                                  {slot.name}
+                                </option>
+                              ))}
+                            </select>
+                          )}
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onOpenEditor();
+                            }}
+                            className="w-full py-1.5 px-2 text-[10px] font-display font-bold uppercase tracking-wider bg-[#152836] hover:bg-[#1e3a4e] border border-[#5ce1e6] text-[#c7fbff] cursor-pointer"
+                          >
+                            Open 64×64 Level Editor →
+                          </button>
+                        </div>
                       )}
                     </div>
                   </div>
@@ -550,7 +640,7 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
                               </div>
                             </div>
                             <span className="font-mono-num text-xs font-black text-[#f5a623] shrink-0">
-                              +{d.winAP} AP
+                              +{d.winAP} CR
                             </span>
                           </div>
                           <div className="mt-3 space-y-1.5 font-mono-num text-[11px] text-[#9fb5c9]">
@@ -586,6 +676,138 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
                       </button>
                     );
                   })}
+                </div>
+              </section>
+
+              {/* Pre-Shift Tactical Perk Loadout (1 Active [G] + 1 Passive) & Dynamic Shift Events */}
+              <section className="bg-[#0c131b] border border-[#2d3f52] p-3.5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="font-display text-xs font-bold uppercase tracking-[0.14em] text-[#f5a623]">
+                      Pre-Shift Tactical Loadout
+                    </h3>
+                    <div className="text-[11px] text-[#8fa6bc]">
+                      Equip 1 Active Perk ([G]) and 1 Passive Perk. Unlock more with Shift Credits.
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onOpenLocker('perks')}
+                    className="px-2.5 py-1.5 text-[11px] font-display font-bold uppercase tracking-wider bg-[#1a2936] hover:bg-[#24384a] border border-[#f5a623] text-[#ffd894] cursor-pointer"
+                  >
+                    Perk Armory ({progress.unlockedPerks.length}/{ACTIVE_PERKS.length + PASSIVE_PERKS.length}) →
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {/* Active Perk Slot */}
+                  <div className="bg-[#111a24] border border-[#2a3c4e] p-2.5 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="font-display text-[10px] font-bold uppercase tracking-widest text-[#5ce1e6]">
+                        ACTIVE PERK · KEY [G]
+                      </span>
+                      <span className="font-mono-num text-[10px] text-[#8ea5ba]">
+                        {getActivePerkSpec(config.activePerk).cooldown ?? 35}s CD
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {ACTIVE_PERKS.map((perk) => {
+                        const unlocked = progress.unlockedPerks.includes(perk.id);
+                        const equipped = config.activePerk === perk.id;
+                        return (
+                          <button
+                            key={perk.id}
+                            type="button"
+                            onClick={() => {
+                              if (unlocked) onEquipActivePerk(perk.id as ActivePerkId);
+                              else onOpenLocker('perks');
+                            }}
+                            title={perk.desc}
+                            className={`px-2 py-1.5 text-left border text-[11px] transition-colors cursor-pointer ${
+                              equipped
+                                ? 'bg-[#142e38] border-[#5ce1e6] text-white'
+                                : unlocked
+                                  ? 'bg-[#0e1620] hover:bg-[#162330] border-[#35495d] text-[#c2d4e5]'
+                                  : 'bg-[#0b1017] hover:bg-[#171c24] border-[#263340] text-[#788fa4]'
+                            }`}
+                          >
+                            <div className="font-bold leading-tight truncate">{perk.name}</div>
+                            <div className="font-mono-num text-[9px] uppercase mt-0.5 text-[#8ea5ba]">
+                              {equipped ? 'EQUIPPED' : unlocked ? 'READY' : `LOCKED · ${perk.cost} CR`}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <div className="text-[11px] text-[#a7bed2] leading-snug">
+                      {getActivePerkSpec(config.activePerk).desc}
+                    </div>
+                  </div>
+
+                  {/* Passive Perk Slot */}
+                  <div className="bg-[#111a24] border border-[#2a3c4e] p-2.5 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="font-display text-[10px] font-bold uppercase tracking-widest text-[#39e58c]">
+                        PASSIVE PERK · ALWAYS ON
+                      </span>
+                      <span className="font-mono-num text-[10px] text-[#8ea5ba]">PASSIVE</span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {PASSIVE_PERKS.map((perk) => {
+                        const unlocked = progress.unlockedPerks.includes(perk.id);
+                        const equipped = config.passivePerk === perk.id;
+                        return (
+                          <button
+                            key={perk.id}
+                            type="button"
+                            onClick={() => {
+                              if (unlocked) onEquipPassivePerk(perk.id as PassivePerkId);
+                              else onOpenLocker('perks');
+                            }}
+                            title={perk.desc}
+                            className={`px-2 py-1.5 text-left border text-[11px] transition-colors cursor-pointer ${
+                              equipped
+                                ? 'bg-[#112a1f] border-[#39e58c] text-white'
+                                : unlocked
+                                  ? 'bg-[#0e1620] hover:bg-[#162330] border-[#35495d] text-[#c2d4e5]'
+                                  : 'bg-[#0b1017] hover:bg-[#171c24] border-[#263340] text-[#788fa4]'
+                            }`}
+                          >
+                            <div className="font-bold leading-tight truncate">{perk.name}</div>
+                            <div className="font-mono-num text-[9px] uppercase mt-0.5 text-[#8ea5ba]">
+                              {equipped ? 'EQUIPPED' : unlocked ? 'READY' : `LOCKED · ${perk.cost} CR`}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <div className="text-[11px] text-[#a7bed2] leading-snug">
+                      {getPassivePerkSpec(config.passivePerk).desc}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Dynamic Shift Events Toggle */}
+                <div className="pt-2.5 border-t border-[#223242] flex flex-wrap items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="text-xs font-display font-bold uppercase tracking-wider text-[#eef5fb]">
+                      Dynamic Shift Events
+                    </div>
+                    <div className="text-[11px] text-[#95acc1]">
+                      Periodic Toxic Gas Leaks, Steam Pressure Blowouts &amp; Power Brownouts that alter visibility and AI.
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onUpdateConfig({ shiftEvents: !config.shiftEvents })}
+                    className={`px-3.5 py-2 text-xs font-display font-bold uppercase tracking-wider border-2 cursor-pointer shrink-0 ${
+                      config.shiftEvents
+                        ? 'bg-[#1f2c14] border-[#a3e635] text-[#dcfca2]'
+                        : 'bg-[#18222d] border-[#3c5064] text-[#90a6bb]'
+                    }`}
+                  >
+                    Shift Events: {config.shiftEvents ? 'ON' : 'OFF'}
+                  </button>
                 </div>
               </section>
 
@@ -630,8 +852,8 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
                     </div>
                     <div className="flex justify-between gap-2 border-b border-[#1d2c3b] pb-1">
                       <span className="text-[#88a0b5] uppercase text-[10px] font-bold">Facility</span>
-                      <span className="font-display font-bold text-[#eef5fb]">
-                        {activeMapMeta.label}
+                      <span className="font-display font-bold text-[#eef5fb] truncate">
+                        {config.mapId === 'custom' ? progress.customMap.name : activeMapMeta.label}
                       </span>
                     </div>
                     <div className="flex justify-between gap-2 border-b border-[#1d2c3b] pb-1">
@@ -639,11 +861,17 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
                         Difficulty
                       </span>
                       <span className="font-mono-num font-bold text-[#5ce1e6]">
-                        {DIFFS[config.diff].label} (+{DIFFS[config.diff].winAP} AP)
+                        {DIFFS[config.diff].label} (+{DIFFS[config.diff].winAP} CR Win)
+                      </span>
+                    </div>
+                    <div className="flex justify-between gap-2 border-b border-[#1d2c3b] pb-1">
+                      <span className="text-[#88a0b5] uppercase text-[10px] font-bold">Loadout</span>
+                      <span className="font-mono-num font-bold text-[#e5f1fb] truncate">
+                        {getActivePerkSpec(config.activePerk).name} + {getPassivePerkSpec(config.passivePerk).name}
                       </span>
                     </div>
                     <div className="text-[11px] text-[#9eb4c8] pt-0.5">
-                      {activeMapMeta.perks.join(' · ')}
+                      Events: <strong className={config.shiftEvents ? 'text-[#a3e635]' : 'text-[#8ea5ba]'}>{config.shiftEvents ? 'ACTIVE' : 'OFF'}</strong> · Earn Shift Credits every run
                     </div>
                   </div>
                 </div>
@@ -752,10 +980,10 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
         <footer className="flex flex-wrap items-center justify-between gap-3 px-4 sm:px-6 py-3.5 border-t border-[#2b3c4d] bg-[#0d141c]">
           <div className="flex flex-wrap items-center gap-2">
             <button
-              onClick={onOpenLocker}
-              className="px-4 py-2.5 text-xs font-display font-bold uppercase tracking-wider bg-[#1a2734] hover:bg-[#233445] border-2 border-[#4d6780] text-[#e6eff7] cursor-pointer"
+              onClick={() => onOpenLocker('perks')}
+              className="px-4 py-2.5 text-xs font-display font-bold uppercase tracking-wider bg-[#1a2734] hover:bg-[#233445] border-2 border-[#f5a623] text-[#ffe1a3] cursor-pointer"
             >
-              Character Locker
+              Locker &amp; Perks
             </button>
             <button
               onClick={onOpenEditor}
@@ -772,8 +1000,8 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
             {step === 'role'
               ? 'Next: Choose Map →'
               : step === 'map'
-                ? 'Next: Choose Difficulty →'
-                : 'Start Game →'}
+                ? 'Next: Loadout & Tier →'
+                : 'Start Shift →'}
           </button>
         </footer>
       </div>

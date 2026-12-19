@@ -273,23 +273,34 @@ export const EDITOR_TOOL_GROUPS: Array<{
   items: Array<{ tile: TileType; label: string; short: string }>;
 }> = [
   {
-    title: 'Core & Terrain',
+    title: 'Core Layout & Equipment',
     items: [
+      { tile: TileType.WALL, label: 'Steel Bulkhead Wall', short: 'Solid block' },
       { tile: TileType.FLOOR, label: 'Floor / Erase', short: 'Clear tile' },
-      { tile: TileType.WALL, label: 'Steel Bulkhead', short: 'Solid block' },
+      { tile: TileType.REACTOR, label: 'Chemical Reactor', short: 'Hide + Mask' },
+      { tile: TileType.COLUMN, label: 'Distillation Column', short: '5.2m LOS' },
+      { tile: TileType.COLUMN_5F, label: '5F Climbable Column', short: '5-floor tower' },
+      { tile: TileType.COLUMN_10F, label: '10F Climbable Column', short: '10-floor tower' },
+      { tile: TileType.CONVEYOR, label: 'Conveyor Belt', short: 'Dir [T]' },
+      { tile: TileType.STEAM_VENT, label: 'Steam Vent', short: 'Plume cover' },
+      { tile: TileType.CRYO_RACK, label: 'Cryogenic Pipe Rack', short: 'Frost chill' },
+      { tile: TileType.VALVE, label: 'Relief Valve', short: 'Steam lure' },
+      { tile: TileType.STAIR, label: 'Steel Stairs', short: 'F0 → F1 [T]' },
+    ],
+  },
+  {
+    title: 'Terrain & Water',
+    items: [
       { tile: TileType.ROAD, label: 'Plant Roadway', short: 'Open lane' },
       { tile: TileType.ASSEMBLY_ZONE, label: 'Assembly Plaza', short: 'Muster pad' },
       { tile: TileType.GRASS, label: 'Pasture Grass', short: 'Spawns cows' },
       { tile: TileType.POND_SHALLOW, label: 'Pond Shallow', short: 'Wade + splash' },
       { tile: TileType.POND_DEEP, label: 'Pond Deep', short: 'Blocked water' },
-      { tile: TileType.STAIR, label: 'Steel Stairs', short: 'F0 → F1 [T]' },
     ],
   },
   {
     title: 'Green, Petro & Farm',
     items: [
-      { tile: TileType.COLUMN_5F, label: '5F Climbable Column', short: '5-floor tower' },
-      { tile: TileType.COLUMN_10F, label: '10F Climbable Column', short: '10-floor tower' },
       { tile: TileType.FLARE_STACK, label: 'Safety Flare Stack', short: 'Flame + Mask' },
       { tile: TileType.WIND_TURBINE, label: 'Wind Turbine', short: '16m spinning' },
       { tile: TileType.SOLAR_PANEL, label: 'Solar Panel Rack', short: 'Jumpable PV' },
@@ -318,22 +329,12 @@ export const EDITOR_TOOL_GROUPS: Array<{
     items: [
       { tile: TileType.PIPE_BRIDGE, label: 'Overhead Pipe Bridge', short: 'Walk under' },
       { tile: TileType.CONTROLLER, label: 'PLC / DCS Panel', short: 'SCADA 18s' },
-      { tile: TileType.VALVE, label: 'Control / Relief Valve', short: 'Steam lure' },
       { tile: TileType.INSTRUMENT, label: 'P&ID Gauge Stand', short: 'Low cover' },
       { tile: TileType.PUMP, label: 'Centrifugal Pump', short: 'Jump + Hum' },
-    ],
-  },
-  {
-    title: 'Oil & Gas',
-    items: [
-      { tile: TileType.COLUMN, label: 'Distillation Column', short: '5.2m LOS' },
       { tile: TileType.ABSORBER, label: 'Amine Absorber', short: '4.6m LOS' },
-      { tile: TileType.REACTOR, label: 'Exothermic Reactor', short: 'Hide + Mask' },
       { tile: TileType.DRUM, label: 'Knockout Drum', short: 'Vessel Hide' },
       { tile: TileType.BARREL_PALLET, label: 'Oil Drum Pallet', short: 'Jumpable cover' },
       { tile: TileType.WELLHEAD_SKID, label: 'Wellhead Manifold', short: 'Jumpable skid' },
-      { tile: TileType.STEAM_VENT, label: 'Steam Vent', short: '5s/6s Plume' },
-      { tile: TileType.CRYO_RACK, label: 'Cryo Pipe Rack', short: 'Frost Trail' },
     ],
   },
   {
@@ -348,7 +349,6 @@ export const EDITOR_TOOL_GROUPS: Array<{
       { tile: TileType.MIXER, label: 'Tall Agitator Mixer', short: 'Hide + Hum' },
       { tile: TileType.CRYSTALLIZER, label: 'Freeze Crystallizer', short: '11s Cold' },
       { tile: TileType.CHILLER, label: 'Blast Chiller', short: '9s Cold' },
-      { tile: TileType.CONVEYOR, label: 'Conveyor Belt', short: 'Dir [T]' },
       { tile: TileType.CIP_ZONE, label: 'CIP Washdown', short: 'Mist + Wet' },
     ],
   },

@@ -123,7 +123,7 @@ export const DIFFS: Record<DifficultyId, DifficultyConfig> = {
     fillRate: 13.5,
     decayRate: 4.5,
     winAP: 100,
-    summary: '1.0× AI · Easy · Standard Sight · +100 AP Win',
+    summary: '1.0× AI · Easy · Standard Sight · +100 CR Win',
   },
   operator: {
     id: 'operator',
@@ -136,7 +136,7 @@ export const DIFFS: Record<DifficultyId, DifficultyConfig> = {
     fillRate: 17.5,
     decayRate: 2.8,
     winAP: 175,
-    summary: '1.5× AI · Medium · Wide Sight · +175 AP Win',
+    summary: '1.5× AI · Medium · Wide Sight · +175 CR Win',
   },
   chief: {
     id: 'chief',
@@ -149,9 +149,193 @@ export const DIFFS: Record<DifficultyId, DifficultyConfig> = {
     fillRate: 22,
     decayRate: 1.5,
     winAP: 275,
-    summary: '2.0× AI · Hard · Long Sight · +275 AP Win',
+    summary: '2.0× AI · Hard · Long Sight · +275 CR Win',
   },
 };
+
+export type ActivePerkId =
+  | 'adrenaline_overdrive'
+  | 'acoustic_shroud'
+  | 'decoy_flare'
+  | 'turbo_vent_surge';
+
+export type PassivePerkId =
+  | 'kinetic_recovery'
+  | 'insulated_boots'
+  | 'extended_xray'
+  | 'grip_lock_treads'
+  | 'telemetry_booster';
+
+export type PerkId = ActivePerkId | PassivePerkId;
+
+export interface PerkSpec {
+  id: PerkId;
+  slot: 'active' | 'passive';
+  name: string;
+  shortLabel: string;
+  cost: number;
+  roleTag: 'hider' | 'seeker' | 'universal';
+  cooldown?: number;
+  duration?: number;
+  accent: string;
+  desc: string;
+  effects: string[];
+}
+
+export const ACTIVE_PERKS: PerkSpec[] = [
+  {
+    id: 'adrenaline_overdrive',
+    slot: 'active',
+    name: 'Adrenaline Overdrive',
+    shortLabel: 'Speed Burst',
+    cost: 0,
+    roleTag: 'universal',
+    cooldown: 35,
+    duration: 4.5,
+    accent: '#f5a623',
+    desc: 'Trigger a rapid movement surge and instant stamina kick to break sightlines or close distance.',
+    effects: ['+35% run speed for 4.5s', '+35 instant stamina restore', '35s cooldown · Starter Free'],
+  },
+  {
+    id: 'acoustic_shroud',
+    slot: 'active',
+    name: 'Acoustic Shroud',
+    shortLabel: 'Noise Dampener',
+    cost: 120,
+    roleTag: 'hider',
+    cooldown: 30,
+    duration: 7.0,
+    accent: '#5ce1e6',
+    desc: 'Engage an active sound-canceling collar that silences sprint footsteps and gas-cloud coughs.',
+    effects: ['-70% footstep ripple radius for 7s', 'Mutes toxic gas cough alerts', '30s cooldown'],
+  },
+  {
+    id: 'decoy_flare',
+    slot: 'active',
+    name: 'Decoy Flare',
+    shortLabel: 'Decoy Flare',
+    cost: 140,
+    roleTag: 'universal',
+    cooldown: 38,
+    duration: 9.0,
+    accent: '#ff6b4a',
+    desc: 'Deploy a blazing thermal/acoustic plant flare that lures the AI Seeker and projects false pings.',
+    effects: ['Emits lure pulses for 9s', 'Draws AI Seeker toward flare tile', '38s cooldown'],
+  },
+  {
+    id: 'turbo_vent_surge',
+    slot: 'active',
+    name: 'Turbo Vent Surge',
+    shortLabel: 'Turbo Vent',
+    cost: 150,
+    roleTag: 'hider',
+    cooldown: 32,
+    duration: 10.5,
+    accent: '#a7f3d0',
+    desc: 'Remotely overpressurize nearby relief valves or steam vents for extended dense steam cover.',
+    effects: ['Triggers nearest valve/vent within 10m', '+50% steam duration & -35% valve CD', '32s cooldown'],
+  },
+];
+
+export const PASSIVE_PERKS: PerkSpec[] = [
+  {
+    id: 'kinetic_recovery',
+    slot: 'passive',
+    name: 'Kinetic Recovery',
+    shortLabel: 'Stamina Regen',
+    cost: 0,
+    roleTag: 'universal',
+    accent: '#39e58c',
+    desc: 'High-efficiency breath harness that accelerates stamina recovery and lowers sprint fatigue.',
+    effects: ['+35% stamina recovery rate', '-20% sprint stamina drain', 'Always active · Starter Free'],
+  },
+  {
+    id: 'insulated_boots',
+    slot: 'passive',
+    name: 'Insulated Boots',
+    shortLabel: 'Insulated Boots',
+    cost: 120,
+    roleTag: 'universal',
+    accent: '#38bdf8',
+    desc: 'Thermal-sealed steel-toe boots impervious to cryo frost, shallow pond drag, and vessel chill.',
+    effects: ['Immune to Cryo-Rack & shallow pond slow', 'Suppresses wet splash ripples & +50% cold hide time', 'Halves Toxic Gas movement drag'],
+  },
+  {
+    id: 'extended_xray',
+    slot: 'passive',
+    name: 'Extended X-Ray Array',
+    shortLabel: 'Extended X-Ray',
+    cost: 150,
+    roleTag: 'universal',
+    accent: '#c084fc',
+    desc: 'Amplified thermal/RF optics boosting Seeker X-Ray pulses and Hider danger/SCADA telemetry.',
+    effects: ['Seeker: +4.5m Thermal Pulse & 6s CD', 'Hider: +40% SCADA/danger reveal range', 'Always active'],
+  },
+  {
+    id: 'grip_lock_treads',
+    slot: 'passive',
+    name: 'Grip-Lock Treads',
+    shortLabel: 'Grip Treads',
+    cost: 130,
+    roleTag: 'universal',
+    accent: '#facc15',
+    desc: 'High-traction industrial treads that neutralize conveyor counter-drag and speed vessel knocks.',
+    effects: ['Immune to opposing conveyor belt push', 'Faster empty-vessel knock recovery', 'Crisper jump momentum'],
+  },
+  {
+    id: 'telemetry_booster',
+    slot: 'passive',
+    name: 'Shift Telemetry Booster',
+    shortLabel: '+25% Credits',
+    cost: 200,
+    roleTag: 'universal',
+    accent: '#f5a623',
+    desc: 'Encrypted HSE data logger that certifies every second and tag for bonus shift Credits.',
+    effects: ['+25% Credits earned every shift', 'Stacks with win & difficulty payouts', 'Always active'],
+  },
+];
+
+export const ALL_PERKS: PerkSpec[] = [...ACTIVE_PERKS, ...PASSIVE_PERKS];
+
+export const DEFAULT_UNLOCKED_PERKS: PerkId[] = ['adrenaline_overdrive', 'kinetic_recovery'];
+
+export function getActivePerkSpec(id: ActivePerkId): PerkSpec {
+  return ACTIVE_PERKS.find((p) => p.id === id) ?? ACTIVE_PERKS[0];
+}
+
+export function getPassivePerkSpec(id: PassivePerkId): PerkSpec {
+  return PASSIVE_PERKS.find((p) => p.id === id) ?? PASSIVE_PERKS[0];
+}
+
+export type ShiftEventType = 'toxic_gas' | 'steam_blowout' | 'power_brownout';
+export type ShiftEventPhase = 'idle' | 'warning' | 'active';
+
+export interface ShiftEventState {
+  phase: ShiftEventPhase;
+  type: ShiftEventType | null;
+  timer: number;
+  duration: number;
+  nextCooldown: number;
+  centerX: number;
+  centerZ: number;
+  radius: number;
+  sectorName: string;
+  coughAccum: number;
+  eventCount: number;
+  lastType: ShiftEventType | null;
+}
+
+export interface DecoyFlareState {
+  id: number;
+  x: number;
+  y: number;
+  z: number;
+  floor: number;
+  timer: number;
+  maxTimer: number;
+  pulseAccum: number;
+  ownerRole: Role;
+}
 
 export interface OutfitSpec {
   id: string;
@@ -208,14 +392,106 @@ export interface MapBlueprint {
   hiderSpawn: { x: number; z: number };
 }
 
+export interface SavedCustomMap {
+  id: string;
+  name: string;
+  updatedAt: number;
+  map: MapBlueprint;
+}
+
+export type EditorDragPayload =
+  | { kind: 'ground'; tile: TileType; label: string }
+  | { kind: 'upper'; upperTile: UpperTileType; label: string }
+  | { kind: 'spawn'; role: Role; label: string };
+
+export type GraphicsQuality = 'low' | 'medium' | 'high';
+
+export interface GraphicsPresetSpec {
+  id: GraphicsQuality;
+  label: string;
+  shortLabel: string;
+  maxDpr: number;
+  shadows: boolean;
+  shadowMapSize: number;
+  shadowSnapMeters: number;
+  maxParticles: number;
+  gasLobeCount: number;
+  animCullDistSq: number;
+  fovRaysPlayer: number;
+  fovRaysAi: number;
+  desc: string;
+}
+
+export const GRAPHICS_PRESETS: Record<GraphicsQuality, GraphicsPresetSpec> = {
+  low: {
+    id: 'low',
+    label: 'Low (Max FPS)',
+    shortLabel: 'LOW',
+    maxDpr: 1.0,
+    shadows: false,
+    shadowMapSize: 512,
+    shadowSnapMeters: 4.0,
+    maxParticles: 64,
+    gasLobeCount: 4,
+    animCullDistSq: 36 * 36,
+    fovRaysPlayer: 26,
+    fovRaysAi: 20,
+    desc: '1x scale · Shadows off · Light particles',
+  },
+  medium: {
+    id: 'medium',
+    label: 'Medium (Balanced)',
+    shortLabel: 'MED',
+    maxDpr: 1.35,
+    shadows: true,
+    shadowMapSize: 1024,
+    shadowSnapMeters: 2.0,
+    maxParticles: 140,
+    gasLobeCount: 8,
+    animCullDistSq: 48 * 48,
+    fovRaysPlayer: 36,
+    fovRaysAi: 28,
+    desc: '1.35x scale · 1024px shadows · Balanced FX',
+  },
+  high: {
+    id: 'high',
+    label: 'High (Full Visuals)',
+    shortLabel: 'HIGH',
+    maxDpr: 2.0,
+    shadows: true,
+    shadowMapSize: 2048,
+    shadowSnapMeters: 1.0,
+    maxParticles: 240,
+    gasLobeCount: 12,
+    animCullDistSq: 60 * 60,
+    fovRaysPlayer: 48,
+    fovRaysAi: 36,
+    desc: 'Up to 2x Retina · 2048px soft shadows · Max FX',
+  },
+};
+
+export interface PerfStats {
+  fps: number;
+  frameMs: number;
+  drawCalls: number;
+  triangles: number;
+}
+
 export interface ProgressData {
-  ap: number;
+  ap: number; // Unified Shift Credits (CR), kept as `ap` for backwards save compatibility
   unlockedOutfits: string[];
   unlockedPalettes: string[];
   equippedOutfit: string;
   equippedPalette: string;
+  unlockedPerks: PerkId[];
+  equippedActivePerk: ActivePerkId;
+  equippedPassivePerk: PassivePerkId;
   tutorialSeen: boolean;
+  graphicsQuality?: GraphicsQuality;
+  showFps?: boolean;
   customMap: MapBlueprint;
+  savedCustomMaps: SavedCustomMap[];
+  activeCustomMapId: string | null;
 }
 
 export interface ShiftConfig {
@@ -225,6 +501,11 @@ export interface ShiftConfig {
   camRot: number; // 0..3 for Editor overhead 90-deg orbit
   cameraMode: CameraMode;
   crtOn: boolean;
+  shiftEvents: boolean;
+  graphicsQuality?: GraphicsQuality;
+  showFps?: boolean;
+  activePerk: ActivePerkId;
+  passivePerk: PassivePerkId;
 }
 
 export interface SteamVentState {
@@ -329,6 +610,9 @@ export interface Entity {
   pulseCooldown: number;
   stunCooldown: number;
   stunTimer: number;
+  activePerkTimer: number;
+  activePerkCooldown: number;
+  inGasCloud: boolean;
   inFovPrev: boolean;
   stepAccum: number;
   walkAnim: number;
@@ -403,6 +687,8 @@ export interface ShiftStats {
   timeHidden: number;
   shiftElapsed: number;
   detectedCount: number;
+  perksUsed: number;
+  eventsSurvived: number;
 }
 
 export interface WorldState {
@@ -440,6 +726,9 @@ export interface WorldState {
   endgameRevealTimer: number;
   hitstop: number;
   shake: number;
+  shiftEvent: ShiftEventState;
+  decoyFlares: DecoyFlareState[];
+  nextFlareId: number;
   seeker: Entity | null;
   hiders: Entity[];
   ripples: RippleFX[];
@@ -493,6 +782,23 @@ export interface HudSnapshot {
   playerEliminated: boolean;
   spectatingName: string;
   canTakeControl: boolean;
+  activePerkId: ActivePerkId;
+  activePerkName: string;
+  activePerkShort: string;
+  activePerkTimer: number;
+  activePerkDuration: number;
+  activePerkCd: number;
+  activePerkReady: boolean;
+  passivePerkId: PassivePerkId;
+  passivePerkName: string;
+  passivePerkShort: string;
+  eventPhase: ShiftEventPhase;
+  eventType: ShiftEventType | null;
+  eventTimer: number;
+  eventSector: string;
+  inToxicGas: boolean;
+  inSteamBlowout: boolean;
+  inPowerBrownout: boolean;
 }
 
 export interface ReportData {
@@ -504,6 +810,8 @@ export interface ReportData {
   apParts: string[];
   totalAp: number;
   peakMeter: number;
+  survivalSeconds: number;
+  tagsScored: number;
   stats: ShiftStats;
   fromEditor: boolean;
 }

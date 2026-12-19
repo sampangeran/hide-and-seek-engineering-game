@@ -16,6 +16,7 @@ import {
   getTowerMaxFloor,
   getTowerStairAt,
   getVesselDisplayName,
+  getZoneLabel,
   hasUpperDeck,
   isAcousticHumTile,
   isColdVessel,
@@ -40,17 +41,22 @@ import {
   ENDGAME_REVEAL_DURATION,
   Entity,
   FLOOR_HEIGHT,
+  getActivePerkSpec,
   GRACE_DURATION,
+  GRAPHICS_PRESETS,
   GRID,
   MapBlueprint,
   MapId,
   PALETTES,
   PaletteSpec,
+  PassivePerkId,
   PathNode,
   ProgressData,
   SAME_HEIGHT_TOLERANCE,
   SHIFT_DURATION,
   ShiftConfig,
+  ShiftEventState,
+  ShiftEventType,
   SPOT_LOCK_DURATION,
   STUN_COOLDOWN,
   STUN_DURATION,
@@ -218,6 +224,22 @@ export function createWorld(mapId: MapId, progress: ProgressData): WorldState {
     endgameRevealTimer: 0,
     hitstop: 0,
     shake: 0,
+    shiftEvent: {
+      phase: 'idle',
+      type: null,
+      timer: 0,
+      duration: 0,
+      nextCooldown: 24 + Math.random() * 10,
+      centerX: GRID / 2,
+      centerZ: GRID / 2,
+      radius: 7.5,
+      sectorName: '',
+      coughAccum: 0,
+      eventCount: 0,
+      lastType: null,
+    },
+    decoyFlares: [],
+    nextFlareId: 1,
     seeker: null,
     hiders: [],
     ripples: [],
@@ -235,6 +257,8 @@ export function createWorld(mapId: MapId, progress: ProgressData): WorldState {
       timeHidden: 0,
       shiftElapsed: 0,
       detectedCount: 0,
+      perksUsed: 0,
+      eventsSurvived: 0,
     },
   };
 }
@@ -288,6 +312,9 @@ function makeEntity(opts: {
     pulseCooldown: 0,
     stunCooldown: 0,
     stunTimer: 0,
+    activePerkTimer: 0,
+    activePerkCooldown: 0,
+    inGasCloud: false,
     inFovPrev: false,
     stepAccum: 0,
     walkAnim: 0,
@@ -665,6 +692,25 @@ export interface SeekerSightMetrics {
   targetPitch: number;
 }
 
+export function isPointInToxicGas(w: WorldState, x: number, z: number, floor = 0): boolean {
+  const ev = w.shiftEvent;
+  if (ev.phase !== 'active' || ev.type !== 'toxic_gas') return false;
+  if (floor > 1) return false;
+  return Math.hypot(x - ev.centerX, z - ev.centerZ) <= ev.radius;
+}
+
+export function isSteamBlowoutActive(w: WorldState): boolean {
+  return w.shiftEvent.phase === 'active' && w.shiftEvent.type === 'steam_blowout';
+}
+
+export function isPowerBrownoutActive(w: WorldState): boolean {
+  return w.shiftEvent.phase === 'active' && w.shiftEvent.type === 'power_brownout';
+}
+
+function hasPassive(config: ShiftConfig, ent: Entity, id: PassivePerkId): boolean {
+  return ent.isPlayer && config.passivePerk === id;
+}
+
 export function computeSeekerSightMetrics(
   w: WorldState,
   config: ShiftConfig,
@@ -679,7 +725,18 @@ export function computeSeekerSightMetrics(
 
   const diff = DIFFS[config.diff];
   const isPlayerSeeker = config.role === 'seeker' && s.isPlayer;
-  const maxRange = isPlayerSeeker ? camSight?.maxRange ?? 48.0 : diff.fovRange;
+  let maxRange = isPlayerSeeker ? camSight?.maxRange ?? 48.0 : diff.fovRange;
+  // Dynamic Shift Events alter visibility range for both Player and AI Seekers
+  if (isPowerBrownoutActive(w)) {
+    maxRange *= 0.65;
+  } else if (isSteamBlowoutActive(w)) {
+    maxRange *= 0.72;
+  }
+  const targetFloor = Math.max(0, Math.round((py ?? 0) / FLOOR_HEIGHT));
+  if (isPointInToxicGas(w, px, pz, targetFloor) || isPointInToxicGas(w, s.x, s.z, s.floor)) {
+    maxRange = Math.min(maxRange, 7.5);
+  }
+
   const maxHalfAngle = isPlayerSeeker ? camSight?.horizHalfFov ?? (54 * Math.PI) / 180 : diff.fovHalfAngle;
   const vertHalfFov = isPlayerSeeker ? camSight?.vertHalfFov ?? (38 * Math.PI) / 180 : (45 * Math.PI) / 180;
   const camPitch = isPlayerSeeker ? camSight?.pitch ?? 0 : s.lookPitch;
@@ -796,24 +853,31 @@ export function computeFovPolygon(
   if (!s) return [];
   const diff = DIFFS[config.diff];
   const isPlayerSeeker = config.role === 'seeker' && s.isPlayer;
-  const coneRange = isPlayerSeeker ? Math.min(26, camSight?.maxRange ?? 26) : diff.fovRange;
+  let coneRange = isPlayerSeeker ? Math.min(26, camSight?.maxRange ?? 26) : diff.fovRange;
+  if (isPowerBrownoutActive(w)) coneRange *= 0.65;
+  else if (isSteamBlowoutActive(w)) coneRange *= 0.72;
+  if (isPointInToxicGas(w, s.x, s.z, s.floor)) coneRange = Math.min(coneRange, 7.5);
   const coneHalfAngle = isPlayerSeeker ? Math.min((56 * Math.PI) / 180, camSight?.horizHalfFov ?? (50 * Math.PI) / 180) : diff.fovHalfAngle;
 
-  const rays = isPlayerSeeker ? 44 : 36;
+  const qSpec = GRAPHICS_PRESETS[config.graphicsQuality ?? 'medium'];
+  const rays = isPlayerSeeker ? qSpec.fovRaysPlayer : qSpec.fovRaysAi;
+  const rayStep = config.graphicsQuality === 'low' ? 0.42 : config.graphicsQuality === 'high' ? 0.28 : 0.34;
   const pts: Array<{ x: number; z: number }> = [{ x: s.x, z: s.z }];
   const startAng = s.facing - coneHalfAngle;
   const span = coneHalfAngle * 2;
+  const sxTile = Math.floor(s.x);
+  const szTile = Math.floor(s.z);
   for (let i = 0; i <= rays; i++) {
     const a = startAng + (span * i) / rays;
     const cos = Math.cos(a);
     const sin = Math.sin(a);
     let hitDist = coneRange;
-    for (let d = 0.25; d <= coneRange; d += 0.28) {
+    for (let d = 0.25; d <= coneRange; d += rayStep) {
       const rx = s.x + cos * d;
       const rz = s.z + sin * d;
       const tx = Math.floor(rx);
       const tz = Math.floor(rz);
-      if (tx !== Math.floor(s.x) || tz !== Math.floor(s.z)) {
+      if (tx !== sxTile || tz !== szTile) {
         if (isTileLOSBlocked(w, tx, tz, s.floor)) {
           hitDist = d;
           break;
@@ -1260,7 +1324,7 @@ export function exitVessel(w: WorldState, hider: Entity): boolean {
   return true;
 }
 
-export function tryPullValve(w: WorldState, actor: Entity, valve: ValveState): boolean {
+export function tryPullValve(w: WorldState, actor: Entity, valve: ValveState, config?: ShiftConfig): boolean {
   const vy = valve.floor * FLOOR_HEIGHT;
   if (valve.cooldown > 0) {
     if (actor.isPlayer) {
@@ -1268,16 +1332,18 @@ export function tryPullValve(w: WorldState, actor: Entity, valve: ValveState): b
     }
     return false;
   }
+  const hasTurboVent = Boolean(actor.isPlayer && config?.activePerk === 'turbo_vent_surge');
+  const reach = hasTurboVent ? 2.85 : 1.95;
   const dist = Math.hypot(actor.x - (valve.x + 0.5), actor.z - (valve.z + 0.5));
-  if (dist > 1.95 || Math.abs(actor.y - vy) > 1.6) return false;
+  if (dist > reach || Math.abs(actor.y - vy) > 1.6) return false;
 
-  valve.activeTimer = 5.5;
-  valve.cooldown = 15.0;
+  valve.activeTimer = hasTurboVent ? 8.2 : 5.5;
+  valve.cooldown = hasTurboVent ? 9.75 : 15.0;
   w.stats.valvesPulled++;
   SFX.steam();
   emitNoiseRipple(w, valve.x + 0.5, valve.z + 0.5, 9.0, '#39e58c', false, vy);
-  spawnParticles(w, valve.x + 0.5, vy + 1.3, valve.z + 0.5, 16, '#dcebf5', 1.1, 2.2);
-  addFloater(w, valve.x + 0.5, valve.z + 0.5, 'STEAM VENTED!', '#39e58c', vy + 2.2);
+  spawnParticles(w, valve.x + 0.5, vy + 1.3, valve.z + 0.5, hasTurboVent ? 24 : 16, '#dcebf5', 1.2, 2.3);
+  addFloater(w, valve.x + 0.5, valve.z + 0.5, hasTurboVent ? 'TURBO STEAM VENTED!' : 'STEAM VENTED!', '#39e58c', vy + 2.2);
 
   if (w.seeker && !w.seeker.isPlayer && w.graceTimer <= 0) {
     w.seeker.investigatePos = { x: valve.x + 0.5, z: valve.z + 0.5, floor: valve.floor };
@@ -1303,6 +1369,12 @@ export function tryTriggerController(
 ): boolean {
   if (actor.stunTimer > 0) return false;
   const cy = ctrl.floor * FLOOR_HEIGHT;
+  if (isPowerBrownoutActive(w)) {
+    if (actor.isPlayer) {
+      addFloater(w, ctrl.x + 0.5, ctrl.z + 0.5, 'PLC OFFLINE (BROWNOUT)', '#ff4d4f', cy + 2.2);
+    }
+    return false;
+  }
   if (ctrl.cooldown > 0) {
     if (actor.isPlayer) {
       addFloater(w, ctrl.x + 0.5, ctrl.z + 0.5, `PLC REBOOT ${Math.ceil(ctrl.cooldown)}s`, '#8fa4b8', cy + 2.2);
@@ -1319,12 +1391,20 @@ export function tryTriggerController(
     ctrl.mode = 'decoy';
     w.stats.valvesPulled++;
     SFX.scadaTrigger(false);
-    emitNoiseRipple(w, ctrl.x + 0.5, ctrl.z + 0.5, 11.5, '#f5a623', true, cy);
+    const hasXray = hasPassive(config, actor, 'extended_xray');
+    emitNoiseRipple(w, ctrl.x + 0.5, ctrl.z + 0.5, hasXray ? 14.5 : 11.5, '#f5a623', true, cy);
     spawnParticles(w, ctrl.x + 0.5, cy + 1.8, ctrl.z + 0.5, 10, '#f5a623', 0.9, 1.6);
     addFloater(w, ctrl.x + 0.5, ctrl.z + 0.5, 'SCADA DECOY TRIPPED!', '#f5a623', cy + 2.2);
 
+    if (hasXray && w.seeker) {
+      // Extended X-Ray passive lets Hider track Seeker briefly when tripping SCADA
+      w.seeker.alertBadge = 'TRACKED';
+      w.seeker.badgeTimer = 4.5;
+      addFloater(w, w.seeker.x, w.seeker.z, 'X-RAY PING', '#c084fc', w.seeker.y + 2.3);
+    }
+
     let nearestValve: ValveState | null = null;
-    let bestVD = 14.0;
+    let bestVD = hasXray ? 19.5 : 14.0;
     for (const vl of w.valves) {
       if (vl.cooldown > 0) continue;
       const d = Math.hypot(vl.x - ctrl.x, vl.z - ctrl.z);
@@ -1335,8 +1415,8 @@ export function tryTriggerController(
     }
     if (nearestValve) {
       const nvy = nearestValve.floor * FLOOR_HEIGHT;
-      nearestValve.activeTimer = 5.5;
-      nearestValve.cooldown = 15.0;
+      nearestValve.activeTimer = actor.isPlayer && config.activePerk === 'turbo_vent_surge' ? 8.2 : 5.5;
+      nearestValve.cooldown = actor.isPlayer && config.activePerk === 'turbo_vent_surge' ? 9.75 : 15.0;
       SFX.steam();
       spawnParticles(w, nearestValve.x + 0.5, nvy + 1.3, nearestValve.z + 0.5, 14, '#c8f7e0', 1.0, 2.0);
       addFloater(w, nearestValve.x + 0.5, nearestValve.z + 0.5, 'REMOTE VENT!', '#39e58c', nvy + 2.2);
@@ -1352,7 +1432,8 @@ export function tryTriggerController(
     return true;
   } else {
     ctrl.mode = 'scan';
-    const scanRadius = 11.5;
+    const hasXray = hasPassive(config, actor, 'extended_xray');
+    const scanRadius = hasXray ? 16.0 : 11.5;
     w.pulses.push({ x: ctrl.x + 0.5, y: cy, z: ctrl.z + 0.5, r: 0.3, maxR: scanRadius, life: 0.85, maxLife: 0.85 });
     SFX.scadaTrigger(true);
 
@@ -1361,6 +1442,7 @@ export function tryTriggerController(
     }
 
     let hits = 0;
+    const revealDur = hasXray ? 5.6 : 4.0;
     for (const h of w.hiders) {
       if (h.eliminated) continue;
       const d = Math.hypot(h.x - (ctrl.x + 0.5), h.z - (ctrl.z + 0.5));
@@ -1369,8 +1451,8 @@ export function tryTriggerController(
           addFloater(w, h.x, h.z, 'THERMAL MASKED', '#39e58c', h.y + 2.2);
         } else {
           const gain = Math.round(8 * getAlertScale(config, h));
-          h.thermalRevealTimer = Math.max(h.thermalRevealTimer, 4.0);
-          h.revealedTimer = Math.max(h.revealedTimer, 4.0);
+          h.thermalRevealTimer = Math.max(h.thermalRevealTimer, revealDur);
+          h.revealedTimer = Math.max(h.revealedTimer, revealDur);
           hits++;
           w.stats.thermalPings++;
           addMeter(w, gain);
@@ -1407,28 +1489,31 @@ export function tryKnockVessel(w: WorldState, config: ShiftConfig, seeker: Entit
   emitNoiseRipple(w, vessel.x + 0.5, vessel.z + 0.5, 2.4, '#8fa4b8', false, 0);
   addFloater(w, vessel.x + 0.5, vessel.z + 0.5, 'EMPTY', '#8fa4b8');
   if (seeker.isPlayer) {
-    seeker.knockCooldown = 1.5;
+    seeker.knockCooldown = hasPassive(config, seeker, 'grip_lock_treads') ? 0.8 : 1.5;
   }
   return false;
 }
 
 export function triggerThermalPulse(w: WorldState, config: ShiftConfig, seeker: Entity): boolean {
   if (w.graceTimer > 0 || seeker.pulseCooldown > 0 || seeker.stunTimer > 0) return false;
-  seeker.pulseCooldown = 8.0;
-  w.pulses.push({ x: seeker.x, y: seeker.y, z: seeker.z, r: 0.3, maxR: THERMAL_PULSE_RADIUS, life: 0.9, maxLife: 0.9 });
+  const hasXray = hasPassive(config, seeker, 'extended_xray');
+  const pulseRadius = hasXray ? THERMAL_PULSE_RADIUS + 4.5 : THERMAL_PULSE_RADIUS;
+  seeker.pulseCooldown = hasXray ? 6.0 : 8.0;
+  w.pulses.push({ x: seeker.x, y: seeker.y, z: seeker.z, r: 0.3, maxR: pulseRadius, life: 0.9, maxLife: 0.9 });
   SFX.sonar();
 
   let hits = 0;
+  const revealDur = hasXray ? 5.8 : 4.5;
   for (const h of w.hiders) {
     if (h.eliminated) continue;
     const dist = Math.hypot(h.x - seeker.x, h.z - seeker.z);
-    if (dist <= THERMAL_PULSE_RADIUS) {
+    if (dist <= pulseRadius) {
       if (isThermalMasked(w, h)) {
         addFloater(w, h.x, h.z, 'THERMAL MASKED', '#39e58c', h.y + 2.2);
       } else {
         const gain = Math.round(10 * getAlertScale(config, h));
-        h.thermalRevealTimer = Math.max(h.thermalRevealTimer, 4.5);
-        h.revealedTimer = Math.max(h.revealedTimer, 4.5);
+        h.thermalRevealTimer = Math.max(h.thermalRevealTimer, revealDur);
+        h.revealedTimer = Math.max(h.revealedTimer, revealDur);
         hits++;
         w.stats.thermalPings++;
         addMeter(w, gain);
@@ -1446,11 +1531,129 @@ export function triggerThermalPulse(w: WorldState, config: ShiftConfig, seeker: 
       }
     }
   }
+  // Decoy flares also ping falsely on thermal scans!
+  for (const fl of w.decoyFlares) {
+    if (Math.hypot(fl.x - seeker.x, fl.z - seeker.z) <= pulseRadius) {
+      addFloater(w, fl.x, fl.z, 'HEAT SIGNATURE', '#ff6b4a', fl.y + 2.0);
+    }
+  }
   if (hits > 0) {
     SFX.alertSting();
     w.shake = 0.18;
   }
   return true;
+}
+
+export function triggerActivePerk(w: WorldState, config: ShiftConfig, actor: Entity): boolean {
+  if (!actor || actor.eliminated || actor.stunTimer > 0) return false;
+  if (actor.activePerkCooldown > 0) {
+    if (actor.isPlayer) SFX.stunDry();
+    return false;
+  }
+  const spec = getActivePerkSpec(config.activePerk);
+  const cd = spec.cooldown ?? 35;
+  const dur = spec.duration ?? 5;
+
+  if (config.activePerk === 'adrenaline_overdrive') {
+    if (actor.hiddenVessel) return false;
+    actor.activePerkTimer = dur;
+    actor.activePerkCooldown = cd;
+    actor.stamina = Math.min(100, actor.stamina + 35);
+    w.stats.perksUsed++;
+    SFX.perkTrigger('speed');
+    spawnParticles(w, actor.x, actor.y + 1.0, actor.z, 12, '#f5a623', 1.1, 1.4);
+    addFloater(w, actor.x, actor.z, 'OVERDRIVE +35% SPD!', '#f5a623', actor.y + 2.2);
+    return true;
+  }
+
+  if (config.activePerk === 'acoustic_shroud') {
+    actor.activePerkTimer = dur;
+    actor.activePerkCooldown = cd;
+    w.stats.perksUsed++;
+    SFX.perkTrigger('shroud');
+    spawnParticles(w, actor.x, actor.y + 1.0, actor.z, 10, '#5ce1e6', 0.9, 1.1);
+    addFloater(w, actor.x, actor.z, 'ACOUSTIC SHROUD ACTIVE', '#5ce1e6', actor.y + 2.2);
+    return true;
+  }
+
+  if (config.activePerk === 'decoy_flare') {
+    if (actor.hiddenVessel) return false;
+    actor.activePerkTimer = dur;
+    actor.activePerkCooldown = cd;
+    w.decoyFlares.push({
+      id: w.nextFlareId++,
+      x: actor.x,
+      y: actor.y,
+      z: actor.z,
+      floor: actor.floor,
+      timer: dur,
+      maxTimer: dur,
+      pulseAccum: 0,
+      ownerRole: actor.role,
+    });
+    w.stats.perksUsed++;
+    SFX.perkTrigger('flare');
+    emitNoiseRipple(w, actor.x, actor.z, 14.5, '#ff6b4a', actor.role === 'hider', actor.y);
+    spawnParticles(w, actor.x, actor.y + 0.6, actor.z, 16, '#ff6b4a', 1.2, 2.2);
+    addFloater(w, actor.x, actor.z, 'DECOY FLARE DEPLOYED!', '#ff6b4a', actor.y + 2.2);
+    if (actor.role === 'hider' && w.seeker && !w.seeker.isPlayer && w.graceTimer <= 0) {
+      if (w.seeker.aiState !== 'PURSUE') {
+        w.seeker.investigatePos = { x: actor.x, z: actor.z, floor: actor.floor };
+        w.seeker.investigateTimer = 8.5;
+        w.seeker.aiState = 'INVESTIGATE';
+        w.seeker.alertBadge = '!';
+        w.seeker.badgeTimer = 2.5;
+      }
+    }
+    return true;
+  }
+
+  if (config.activePerk === 'turbo_vent_surge') {
+    actor.activePerkTimer = dur;
+    actor.activePerkCooldown = cd;
+    w.stats.perksUsed++;
+    SFX.perkTrigger('vent');
+    // Remotely surge nearest relief valve within 10m (even bypassing cooldown!) or nearest steam vent
+    let bestValve: ValveState | null = null;
+    let bestVD = 10.5;
+    for (const vl of w.valves) {
+      const d = Math.hypot(vl.x + 0.5 - actor.x, vl.z + 0.5 - actor.z);
+      if (d < bestVD) {
+        bestVD = d;
+        bestValve = vl;
+      }
+    }
+    if (bestValve) {
+      const vy = bestValve.floor * FLOOR_HEIGHT;
+      bestValve.activeTimer = Math.max(bestValve.activeTimer, 9.5);
+      bestValve.cooldown = 9.75;
+      w.stats.valvesPulled++;
+      emitNoiseRipple(w, bestValve.x + 0.5, bestValve.z + 0.5, 11.0, '#a7f3d0', actor.role === 'hider', vy);
+      spawnParticles(w, bestValve.x + 0.5, vy + 1.3, bestValve.z + 0.5, 22, '#dcebf5', 1.4, 2.5);
+      addFloater(w, bestValve.x + 0.5, bestValve.z + 0.5, 'TURBO VENT SURGE!', '#a7f3d0', vy + 2.3);
+      return true;
+    }
+    let surgedVent = false;
+    for (const vn of w.vents) {
+      if (Math.hypot(vn.x + 0.5 - actor.x, vn.z + 0.5 - actor.z) <= 10.5) {
+        vn.phase = 0;
+        vn.active = true;
+        spawnParticles(w, vn.x + 0.5, 0.5, vn.z + 0.5, 18, '#dcebf5', 1.3, 2.3);
+        surgedVent = true;
+      }
+    }
+    if (surgedVent) {
+      addFloater(w, actor.x, actor.z, 'LOCAL VENTS SURGED!', '#a7f3d0', actor.y + 2.2);
+    } else {
+      // Fallback: immediate emergency steam burst at player's tile
+      emitNoiseRipple(w, actor.x, actor.z, 9.5, '#a7f3d0', actor.role === 'hider', actor.y);
+      spawnParticles(w, actor.x, actor.y + 0.9, actor.z, 22, '#dcebf5', 1.5, 2.2);
+      addFloater(w, actor.x, actor.z, 'PRESSURE STEAM BURST!', '#a7f3d0', actor.y + 2.2);
+    }
+    return true;
+  }
+
+  return false;
 }
 
 export function triggerHiderStun(w: WorldState, config: ShiftConfig, hider: Entity): boolean {
@@ -1584,7 +1787,14 @@ export function getContextInteraction(
         pc.cooldown <= 0 &&
         Math.hypot(player.x - (pc.x + 0.5), player.z - (pc.z + 0.5)) <= 2.05
       ) {
-        return { type: 'controller', label: 'Trip SCADA', tx: pc.x, tz: pc.z, floor: pc.floor, controller: pc };
+        return {
+          type: 'controller',
+          label: isPowerBrownoutActive(w) ? 'PLC OFFLINE (BROWNOUT)' : 'Trip SCADA',
+          tx: pc.x,
+          tz: pc.z,
+          floor: pc.floor,
+          controller: pc,
+        };
       }
     }
 
@@ -1614,7 +1824,14 @@ export function getContextInteraction(
       const d = Math.hypot(player.x - (ctrl.x + 0.5), player.z - (ctrl.z + 0.5));
       if (d < bestD + 0.12) {
         bestD = d;
-        best = { type: 'controller', label: 'Trip SCADA', tx: ctrl.x, tz: ctrl.z, floor: ctrl.floor, controller: ctrl };
+        best = {
+          type: 'controller',
+          label: isPowerBrownoutActive(w) ? 'PLC OFFLINE (BROWNOUT)' : 'Trip SCADA',
+          tx: ctrl.x,
+          tz: ctrl.z,
+          floor: ctrl.floor,
+          controller: ctrl,
+        };
       }
     }
     return best;
@@ -1634,7 +1851,14 @@ export function getContextInteraction(
         w.graceTimer <= 0 &&
         Math.hypot(player.x - (pc.x + 0.5), player.z - (pc.z + 0.5)) <= 2.05
       ) {
-        return { type: 'controller', label: 'SCADA Scan', tx: pc.x, tz: pc.z, floor: pc.floor, controller: pc };
+        return {
+          type: 'controller',
+          label: isPowerBrownoutActive(w) ? 'PLC OFFLINE (BROWNOUT)' : 'SCADA Scan',
+          tx: pc.x,
+          tz: pc.z,
+          floor: pc.floor,
+          controller: pc,
+        };
       }
     }
     let best: ContextAction | null = null;
@@ -1654,7 +1878,14 @@ export function getContextInteraction(
         const d = Math.hypot(player.x - (ctrl.x + 0.5), player.z - (ctrl.z + 0.5));
         if (d < bestD + 0.1) {
           bestD = d;
-          best = { type: 'controller', label: 'SCADA Scan', tx: ctrl.x, tz: ctrl.z, floor: ctrl.floor, controller: ctrl };
+          best = {
+            type: 'controller',
+            label: isPowerBrownoutActive(w) ? 'PLC OFFLINE (BROWNOUT)' : 'SCADA Scan',
+            tx: ctrl.x,
+            tz: ctrl.z,
+            floor: ctrl.floor,
+            controller: ctrl,
+          };
         }
       }
     }
@@ -1760,7 +1991,7 @@ function updateAISeeker(w: WorldState, config: ShiftConfig, s: Entity, dt: numbe
     }
   }
 
-  // 3. Smart Thermal Pulse Discipline (fire when investigating, near vessel clusters, or right after losing LOS)
+  // 3. Smart Thermal Pulse Discipline (fire more eagerly during Steam Blowout or Power Brownout!)
   if (!spottedHider && s.pulseCooldown <= 0 && s.aiTimer <= 0) {
     const vesselClusterNear =
       w.vessels.filter(
@@ -1768,7 +1999,8 @@ function updateAISeeker(w: WorldState, config: ShiftConfig, s: Entity, dt: numbe
           Math.hypot(v.x + 0.5 - s.x, v.z + 0.5 - s.z) <= THERMAL_PULSE_RADIUS - 1.5 &&
           now - (s.checkedVesselTimes[`${v.x},${v.z}`] ?? -999) > 25,
       ).length >= 2;
-    const pulseChance = (s.aiState === 'INVESTIGATE' ? 0.45 : vesselClusterNear ? 0.08 : 0.018) * aiLevel;
+    const lowVisBoost = isSteamBlowoutActive(w) || isPowerBrownoutActive(w) ? 2.1 : 1.0;
+    const pulseChance = (s.aiState === 'INVESTIGATE' ? 0.45 : vesselClusterNear ? 0.08 : 0.018) * aiLevel * lowVisBoost;
     if (Math.random() < pulseChance) {
       triggerThermalPulse(w, config, s);
       s.aiTimer = Math.max(0.8, 2.2 - aiLevel * 0.55);
@@ -1923,8 +2155,8 @@ function updateAISeeker(w: WorldState, config: ShiftConfig, s: Entity, dt: numbe
   } else {
     s.aiState = 'PATROL';
 
-    // Tactical SCADA Console DCS Scans during patrol (11.5m sweep & clears steam vents!)
-    if (!s.pendingAction && s.aiScanTimer <= 0 && s.floor <= 1) {
+    // Tactical SCADA Console DCS Scans during patrol (skipped during Power Brownout when PLC panels are offline)
+    if (!isPowerBrownoutActive(w) && !s.pendingAction && s.aiScanTimer <= 0 && s.floor <= 1) {
       const scanReach = 7.0 + aiLevel * 3.5;
       const readyCtrl = w.controllers.find(
         (c) =>
@@ -2104,17 +2336,19 @@ function updateAIHider(w: WorldState, config: ShiftConfig, h: Entity, dt: number
     }
   }
 
-  // 3. Multi-Floor Tactical Evasion when Threatened
+  // 3. Multi-Floor Tactical Evasion when Threatened (or evacuating an active Toxic Gas Leak!)
+  const inGasHazard = isPointInToxicGas(w, h.x, h.z, h.floor);
   const threatDist = dySeeker > SAME_HEIGHT_TOLERANCE ? 4.8 : 7.8 + aiLevel * 1.4;
   const threatened =
-    w.graceTimer <= 0 &&
-    (inFov ||
-      h.adrenalineTimer > 0 ||
-      (distSeeker < threatDist && (dySeeker <= SAME_HEIGHT_TOLERANCE || hasClear3DLOS(w, s.x, s.y + 1.5, s.z, h.x, h.y + 1.2, h.z))));
+    inGasHazard ||
+    (w.graceTimer <= 0 &&
+      (inFov ||
+        h.adrenalineTimer > 0 ||
+        (distSeeker < threatDist && (dySeeker <= SAME_HEIGHT_TOLERANCE || hasClear3DLOS(w, s.x, s.y + 1.5, s.z, h.x, h.y + 1.2, h.z)))));
 
   if (threatened) {
-    // Quiet crouch-walk when unseen & close so we don't broadcast sprint noise ripples; sprint when spotted or very close!
-    const needSprint = inFov || h.adrenalineTimer > 0 || distSeeker < 5.2 || isHiderRevealed(h);
+    // Quiet crouch-walk when unseen & close so we don't broadcast sprint noise ripples; sprint when spotted, in gas, or very close!
+    const needSprint = inFov || inGasHazard || h.adrenalineTimer > 0 || distSeeker < 5.2 || isHiderRevealed(h);
     h.sprinting = needSprint && (h.stamina > 14 || h.adrenalineTimer > 0);
     if (h.aiTimer <= 0 || h.path.length === 0) {
       const sFwdX = Math.cos(s.facing);
@@ -2139,6 +2373,7 @@ function updateAIHider(w: WorldState, config: ShiftConfig, h: Entity, dt: number
         if (isTileMisted(w, tx, tz)) sc += 4.2;
         if (isAcousticHumMasked(w, cx, cz)) sc += 2.2;
         if (isWaterShallow(w.tiles[tz][tx])) sc -= 5.2;
+        if (isPointInToxicGas(w, cx, cz, 0)) sc -= 18.0;
         if (sc > bestScore) {
           bestScore = sc;
           bestSpot = { x: cx, z: cz, floor: 0 };
@@ -2366,24 +2601,35 @@ function stepEntityPhysics(
   if (ent.pulseCooldown > 0) ent.pulseCooldown = Math.max(0, ent.pulseCooldown - dt);
   if (ent.stunCooldown > 0) ent.stunCooldown = Math.max(0, ent.stunCooldown - dt);
   if (ent.stunTimer > 0) ent.stunTimer = Math.max(0, ent.stunTimer - dt);
+  if (ent.activePerkTimer > 0) ent.activePerkTimer = Math.max(0, ent.activePerkTimer - dt);
+  if (ent.activePerkCooldown > 0) ent.activePerkCooldown = Math.max(0, ent.activePerkCooldown - dt);
   if (ent.badgeTimer > 0) ent.badgeTimer = Math.max(0, ent.badgeTimer - dt);
   if (ent.coyoteTimer > 0) ent.coyoteTimer = Math.max(0, ent.coyoteTimer - dt);
   if (ent.jumpBufferTimer > 0) ent.jumpBufferTimer = Math.max(0, ent.jumpBufferTimer - dt);
 
+  const hasKinetic = hasPassive(config, ent, 'kinetic_recovery');
+  const hasInsulated = hasPassive(config, ent, 'insulated_boots');
+  const hasGrip = hasPassive(config, ent, 'grip_lock_treads');
+  const overdriveActive = ent.isPlayer && config.activePerk === 'adrenaline_overdrive' && ent.activePerkTimer > 0;
+  const shroudActive = ent.isPlayer && config.activePerk === 'acoustic_shroud' && ent.activePerkTimer > 0;
+
+  ent.inGasCloud = !ent.hiddenVessel && isPointInToxicGas(w, ent.x, ent.z, ent.floor);
+
   if (ent.hiddenVessel) {
-    ent.stamina = Math.min(100, ent.stamina + 24 * dt);
+    ent.stamina = Math.min(100, ent.stamina + (hasKinetic ? 32.4 : 24) * dt);
     if (ent.isPlayer) w.stats.timeHidden += dt;
     if (isColdVessel(ent.hiddenVessel.type)) {
       const limits = getColdVesselLimits(ent.hiddenVessel.type);
       const prevTick = Math.floor(ent.shiverMeter);
-      ent.shiverMeter += dt;
+      // Insulated Boots slows cold shiver buildup (+50% hide duration inside chillers/crystallizers)
+      ent.shiverMeter += dt * (hasInsulated ? 0.667 : 1.0);
       if (Math.floor(ent.shiverMeter) > prevTick && ent.shiverMeter > limits.shiverLimit - 4.0 && ent.isPlayer) {
         SFX.shiver();
       }
       if (ent.shiverMeter >= limits.shiverLimit) {
         const ch = ent.hiddenVessel;
         ch.defrostTimer = limits.defrostDuration;
-        ent.chilledTimer = 5.0;
+        ent.chilledTimer = hasInsulated ? 0 : 5.0;
         ent.immuneTimer = 0;
         triggerFlush(w, config, ent, ch.x + 0.5, ch.z + 0.5, 'HYPOTHERMIA');
         addFloater(w, ch.x + 0.5, ch.z + 0.5, `DEFROST ${limits.defrostDuration}s`, '#5ce1e6');
@@ -2443,7 +2689,7 @@ function stepEntityPhysics(
       if (v) tryEnterVessel(w, config, ent, v);
     } else if (act.type === 'valve') {
       const vl = getValveAt(w, act.tx, act.tz, act.floor);
-      if (vl) tryPullValve(w, ent, vl);
+      if (vl) tryPullValve(w, ent, vl, config);
     } else if (act.type === 'knock') {
       const v = getVesselAt(w, act.tx, act.tz);
       if (v) tryKnockVessel(w, config, ent, v);
@@ -2458,12 +2704,13 @@ function stepEntityPhysics(
   const isSprinting = wantSprint && ent.knockCooldown <= 0;
 
   if (isSprinting) {
-    ent.stamina = Math.max(0, ent.stamina - 30 * dt);
-    ent.stamDelay = 0.45;
+    const drainRate = hasKinetic ? 24 : 30; // -20% sprint stamina drain
+    ent.stamina = Math.max(0, ent.stamina - drainRate * dt);
+    ent.stamDelay = hasKinetic ? 0.25 : 0.45;
     if (ent.stamina <= 1) ent.sprintPath = false;
   } else {
     if (ent.stamDelay > 0) ent.stamDelay -= dt;
-    else ent.stamina = Math.min(100, ent.stamina + 24 * dt);
+    else ent.stamina = Math.min(100, ent.stamina + (hasKinetic ? 32.4 : 24) * dt); // +35% stamina regen
   }
 
   // Crisply tuned speeds for navigating the expansive 64x64 industrial campus
@@ -2472,6 +2719,12 @@ function stepEntityPhysics(
   if (ent.role === 'seeker' && w.shiftTimer <= ENDGAME_BOOST_TIME) baseSpeed *= 1.15;
   if (isSprinting) baseSpeed *= 1.48;
   if (ent.adrenalineTimer > 0) baseSpeed *= 1.42;
+  if (overdriveActive) {
+    baseSpeed *= 1.35;
+    if (moving && Math.random() < dt * 10) {
+      spawnParticles(w, ent.x, ent.y + 0.5, ent.z, 1, '#f5a623', 0.4, 0.7);
+    }
+  }
   if (ent.knockCooldown > 0) baseSpeed *= 0.35;
 
   const tx0 = Math.max(0, Math.min(GRID - 1, Math.floor(ent.x)));
@@ -2479,11 +2732,16 @@ function stepEntityPhysics(
   const tileType = w.tiles[tz0][tx0];
   let onConveyorWith = false;
 
-  // Ground-floor environmental modifiers (Conveyors, Cryo, Shallow Cooling Pond)
+  // Ground-floor environmental modifiers (Conveyors, Cryo, Shallow Cooling Pond, Toxic Gas Cloud)
   const inShallowWater = ent.floor === 0 && ent.y < 0.25 && isWaterShallow(tileType);
   ent.inWater = inShallowWater;
-  if (inShallowWater) {
+  if (inShallowWater && !hasInsulated) {
     baseSpeed *= 0.68;
+  }
+
+  if (ent.inGasCloud) {
+    // Toxic Gas Leak area denial: slows movement (Insulated Boots halves drag)
+    baseSpeed *= hasInsulated ? 0.85 : 0.7;
   }
 
   if (ent.floor === 0 && ent.y < 0.3 && tileType === TileType.CONVEYOR && moving) {
@@ -2492,12 +2750,12 @@ function stepEntityPhysics(
     if (dot > 0.35) {
       baseSpeed *= 1.35;
       onConveyorWith = true;
-    } else if (dot < -0.35 && !isSprinting) {
+    } else if (dot < -0.35 && !isSprinting && !hasGrip) {
       baseSpeed *= 0.5;
     }
   }
 
-  if (ent.floor === 0 && ent.y < 0.3 && tileType === TileType.CRYO_RACK) {
+  if (ent.floor === 0 && ent.y < 0.3 && tileType === TileType.CRYO_RACK && !hasInsulated) {
     ent.chilledTimer = 2.6;
   }
 
@@ -2531,13 +2789,13 @@ function stepEntityPhysics(
 
   // Consume buffered jump!
   if (ent.jumpBufferTimer > 0 && ent.coyoteTimer > 0) {
-    ent.vy = JUMP_VEL;
+    ent.vy = hasGrip ? JUMP_VEL * 1.07 : JUMP_VEL;
     ent.grounded = false;
     ent.coyoteTimer = 0;
     ent.jumpBufferTimer = 0;
     ent.fallStartY = ent.y;
     if (ent.isPlayer) SFX.jump();
-    if (inShallowWater) {
+    if (inShallowWater && !hasInsulated) {
       spawnParticles(w, ent.x, 0.12, ent.z, 6, '#8ff3ff', 0.85, 1.5);
     }
   }
@@ -2590,13 +2848,14 @@ function stepEntityPhysics(
       const nearPlayer = !playerEnt || Math.hypot(ent.x - playerEnt.x, ent.z - playerEnt.z) < 12;
 
       if (dropDist >= 1.75) {
-        // Heavy catwalk drop-down -> louder acoustic ripple & particles!
-        emitNoiseRipple(w, ent.x, ent.z, 6.4, landedInWater ? '#5ce1e6' : '#f5a623', ent.role === 'hider', ent.y);
+        // Heavy catwalk drop-down -> louder acoustic ripple & particles (dampened by Acoustic Shroud!)
+        const dropRadius = shroudActive ? 2.0 : 6.4;
+        emitNoiseRipple(w, ent.x, ent.z, dropRadius, landedInWater ? '#5ce1e6' : '#f5a623', ent.role === 'hider' && !shroudActive, ent.y);
         spawnParticles(w, ent.x, ent.y + 0.15, ent.z, landedInWater ? 12 : 8, landedInWater ? '#8ff3ff' : '#d2dfe8', 1.1, 1.5);
         if (ent.isPlayer || nearPlayer) SFX.land(true, landedInWater);
       } else if (dropDist >= 0.35) {
-        if (landedInWater) {
-          emitNoiseRipple(w, ent.x, ent.z, 4.8, '#5ce1e6', ent.role === 'hider', 0);
+        if (landedInWater && !hasInsulated) {
+          emitNoiseRipple(w, ent.x, ent.z, shroudActive ? 1.5 : 4.8, '#5ce1e6', ent.role === 'hider' && !shroudActive, 0);
           spawnParticles(w, ent.x, 0.14, ent.z, 8, '#8ff3ff', 0.9, 1.3);
         }
         if (ent.isPlayer) SFX.land(false, landedInWater);
@@ -2610,27 +2869,33 @@ function stepEntityPhysics(
   // Footstep acoustics & water splash ripples (only when grounded!)
   if (moving && ent.grounded && ent.stepAccum >= 0.98) {
     ent.stepAccum = 0;
-    const muffled = ent.floor === 0 && (isTileMisted(w, tx, tz) || isAcousticHumMasked(w, ent.x, ent.z));
+    const steamRoarMuffle = isSteamBlowoutActive(w);
+    const muffled = steamRoarMuffle || (ent.floor === 0 && (isTileMisted(w, tx, tz) || isAcousticHumMasked(w, ent.x, ent.z)));
     const cipTile = ent.floor === 0 ? getCipAt(w, tx, tz) : null;
     const onWetFloor = cipTile && !cipTile.active && cipTile.wetTimer > 0;
     const playerEnt = getPlayerEntity(w, config);
     const nearP = ent.isPlayer || (playerEnt && Math.hypot(ent.x - playerEnt.x, ent.z - playerEnt.z) < 9.5);
+    const noiseScale = shroudActive ? 0.3 : 1.0;
+    const alertOnStep = ent.role === 'hider' && !shroudActive;
 
     if (ent.inWater) {
-      // Shallow pond wading always produces visible water splash ripples + droplets!
-      emitNoiseRipple(w, ent.x, ent.z, isSprinting ? 6.5 : 4.8, '#5ce1e6', ent.role === 'hider', 0.04);
-      spawnParticles(w, ent.x, 0.12, ent.z, isSprinting ? 5 : 3, '#8ff3ff', 0.65, 1.15);
-      if (nearP) SFX.step('wet');
+      if (!hasInsulated) {
+        emitNoiseRipple(w, ent.x, ent.z, (isSprinting ? 6.5 : 4.8) * noiseScale, '#5ce1e6', alertOnStep, 0.04);
+        spawnParticles(w, ent.x, 0.12, ent.z, isSprinting ? 5 : 3, '#8ff3ff', 0.65, 1.15);
+        if (nearP) SFX.step('wet');
+      } else if (ent.isPlayer) {
+        SFX.step('normal');
+      }
     } else if (!muffled && !onConveyorWith) {
-      if (onWetFloor) {
-        emitNoiseRipple(w, ent.x, ent.z, isSprinting ? 5.2 : 3.8, '#5ce1e6', ent.role === 'hider', ent.y);
+      if (onWetFloor && !hasInsulated) {
+        emitNoiseRipple(w, ent.x, ent.z, (isSprinting ? 5.2 : 3.8) * noiseScale, '#5ce1e6', alertOnStep, ent.y);
         if (nearP) SFX.step('wet');
       } else if (ent.chilledTimer > 0) {
-        emitNoiseRipple(w, ent.x, ent.z, isSprinting ? 4.0 : 2.5, '#8be8ef', ent.role === 'hider', ent.y);
+        emitNoiseRipple(w, ent.x, ent.z, (isSprinting ? 4.0 : 2.5) * noiseScale, '#8be8ef', alertOnStep, ent.y);
         spawnParticles(w, ent.x, ent.y + 0.2, ent.z, 2, '#a8f4f8', 0.35, 0.7);
         if (ent.isPlayer) SFX.step('chilled');
       } else if (isSprinting) {
-        emitNoiseRipple(w, ent.x, ent.z, 4.4, '#f5a623', ent.role === 'hider', ent.y);
+        emitNoiseRipple(w, ent.x, ent.z, 4.4 * noiseScale, shroudActive ? '#5ce1e6' : '#f5a623', alertOnStep, ent.y);
         if (ent.isPlayer) SFX.step(ent.floor >= 1 || onStair || onTowerStair ? 'metal' : 'normal');
       } else if (ent.isPlayer) {
         SFX.step(ent.floor >= 1 || onStair || onTowerStair ? 'metal' : 'normal');
@@ -2641,16 +2906,17 @@ function stepEntityPhysics(
 
 export function updateWorldHazards(w: WorldState, config: ShiftConfig, dt: number, activeGameplay: boolean): void {
   const player = getPlayerEntity(w, config);
+  const blowout = isSteamBlowoutActive(w);
   for (const v of w.vents) {
     v.phase = (v.phase + dt) % 11.0;
     const prev = v.active;
-    v.active = v.phase < 5.0;
+    v.active = blowout || v.phase < 5.0;
     if (v.active && !prev && activeGameplay && player) {
       if (Math.hypot(player.x - (v.x + 0.5), player.z - (v.z + 0.5)) < 9.0) SFX.steam();
     }
-    if (v.active && Math.random() < dt * 4.5) {
-      if (!player || Math.hypot(player.x - (v.x + 0.5), player.z - (v.z + 0.5)) < 22) {
-        spawnParticles(w, v.x + 0.5, 0.3, v.z + 0.5, 1, '#e1edf5', 0.35, 1.8);
+    if (v.active && Math.random() < dt * (blowout ? 8.5 : 4.5)) {
+      if (!player || Math.hypot(player.x - (v.x + 0.5), player.z - (v.z + 0.5)) < 24) {
+        spawnParticles(w, v.x + 0.5, 0.3, v.z + 0.5, 1, blowout ? '#ffe7c4' : '#e1edf5', blowout ? 0.65 : 0.35, blowout ? 2.6 : 1.8);
       }
     }
   }
@@ -2691,6 +2957,274 @@ export function updateWorldHazards(w: WorldState, config: ShiftConfig, dt: numbe
     if (v.defrostTimer > 0) v.defrostTimer = Math.max(0, v.defrostTimer - dt);
     if (v.knockFlash > 0) v.knockFlash = Math.max(0, v.knockFlash - dt);
   }
+}
+
+export function forceTriggerShiftEvent(
+  w: WorldState,
+  type: ShiftEventType,
+  centerX?: number,
+  centerZ?: number,
+  skipWarning = false,
+): void {
+  const ev = w.shiftEvent;
+  let cx = centerX;
+  let cz = centerZ;
+  if (cx === undefined || cz === undefined) {
+    const candidates: Array<{ x: number; z: number }> = [];
+    for (const v of w.vessels) candidates.push({ x: v.x + 0.5, z: v.z + 0.5 });
+    for (const vn of w.vents) candidates.push({ x: vn.x + 0.5, z: vn.z + 0.5 });
+    if (candidates.length === 0) {
+      for (const wp of w.waypoints) {
+        if (wp.floor === 0) candidates.push({ x: wp.x, z: wp.z });
+      }
+    }
+    const pick =
+      candidates.length > 0
+        ? candidates[Math.floor(Math.random() * candidates.length)]
+        : { x: GRID / 2, z: GRID / 2 };
+    cx = pick.x;
+    cz = pick.z;
+  }
+  ev.type = type;
+  ev.lastType = type;
+  ev.centerX = Math.max(6, Math.min(GRID - 6, cx));
+  ev.centerZ = Math.max(6, Math.min(GRID - 6, cz));
+  ev.radius = type === 'toxic_gas' ? 7.8 : type === 'steam_blowout' ? 20.0 : GRID;
+  ev.sectorName =
+    type === 'power_brownout'
+      ? 'PLANT-WIDE GRID'
+      : getZoneLabel(w.mapId, w.style, ev.centerX, ev.centerZ, 0);
+  ev.duration = type === 'toxic_gas' ? 18.0 : type === 'steam_blowout' ? 17.0 : 18.0;
+  ev.coughAccum = 0;
+
+  if (skipWarning) {
+    ev.phase = 'active';
+    ev.timer = ev.duration;
+    ev.eventCount++;
+    SFX.eventStart(type);
+    if (type === 'steam_blowout') {
+      for (const vl of w.valves) vl.activeTimer = Math.max(vl.activeTimer, 8.0);
+    }
+  } else {
+    ev.phase = 'warning';
+    ev.timer = 4.0;
+    SFX.eventWarning();
+  }
+}
+
+export function updateDynamicShiftEvents(w: WorldState, config: ShiftConfig, dt: number): void {
+  if (!config.shiftEvents) {
+    if (w.shiftEvent.phase !== 'idle') {
+      w.shiftEvent.phase = 'idle';
+      w.shiftEvent.type = null;
+      w.shiftEvent.timer = 0;
+    }
+    return;
+  }
+  if (w.graceTimer > 0) return;
+
+  const ev: ShiftEventState = w.shiftEvent;
+  if (ev.phase === 'idle') {
+    ev.nextCooldown -= dt;
+    if (ev.nextCooldown <= 0 && w.shiftTimer > 12) {
+      const pool: ShiftEventType[] = ['toxic_gas', 'steam_blowout', 'power_brownout'];
+      const filtered = ev.lastType ? pool.filter((t) => t !== ev.lastType) : pool;
+      const nextType = filtered[Math.floor(Math.random() * filtered.length)];
+      forceTriggerShiftEvent(w, nextType);
+    }
+    return;
+  }
+
+  if (ev.phase === 'warning') {
+    ev.timer -= dt;
+    if (ev.timer <= 0 && ev.type) {
+      ev.phase = 'active';
+      ev.timer = ev.duration;
+      ev.eventCount++;
+      SFX.eventStart(ev.type);
+      w.shake = Math.max(w.shake, 0.22);
+      if (ev.type === 'steam_blowout') {
+        for (const vl of w.valves) vl.activeTimer = Math.max(vl.activeTimer, 8.0);
+      } else if (ev.type === 'toxic_gas') {
+        emitNoiseRipple(w, ev.centerX, ev.centerZ, 12.0, '#9ef01a', true, 0);
+      }
+    }
+    return;
+  }
+
+  // Active emergency phase
+  ev.timer -= dt;
+  if (ev.type === 'toxic_gas') {
+    if (Math.random() < dt * 11) {
+      const a = Math.random() * Math.PI * 2;
+      const r = Math.random() * ev.radius * 0.92;
+      spawnParticles(w, ev.centerX + Math.cos(a) * r, 0.25, ev.centerZ + Math.sin(a) * r, 1, '#9ef01a', 0.45, 1.35);
+    }
+    // Any Hider inside the toxic cloud coughs periodically, emitting ripples that draw the AI Seeker!
+    let anyUnprotectedHider = false;
+    for (const h of w.hiders) {
+      if (h.eliminated || h.hiddenVessel) continue;
+      if (isPointInToxicGas(w, h.x, h.z, h.floor)) {
+        const shrouded = h.isPlayer && config.activePerk === 'acoustic_shroud' && h.activePerkTimer > 0;
+        if (!shrouded) {
+          anyUnprotectedHider = true;
+        }
+      }
+    }
+    if (anyUnprotectedHider) {
+      ev.coughAccum += dt;
+      if (ev.coughAccum >= 2.3) {
+        ev.coughAccum = 0;
+        for (const h of w.hiders) {
+          if (h.eliminated || h.hiddenVessel) continue;
+          if (!isPointInToxicGas(w, h.x, h.z, h.floor)) continue;
+          const shrouded = h.isPlayer && config.activePerk === 'acoustic_shroud' && h.activePerkTimer > 0;
+          if (!shrouded) {
+            emitNoiseRipple(w, h.x, h.z, 9.2, '#9ef01a', true, h.y);
+            addFloater(w, h.x, h.z, 'GAS COUGH!', '#9ef01a', h.y + 2.1);
+          }
+        }
+      }
+    } else {
+      ev.coughAccum = Math.max(0, ev.coughAccum - dt * 0.5);
+    }
+    // Periodically draw patrolling AI Seeker toward the toxic gas rupture zone
+    if (w.seeker && !w.seeker.isPlayer && w.seeker.aiState === 'PATROL' && Math.random() < dt * 0.45) {
+      w.seeker.investigatePos = { x: ev.centerX, z: ev.centerZ, floor: 0 };
+      w.seeker.investigateTimer = 6.5;
+      w.seeker.aiState = 'INVESTIGATE';
+      w.seeker.alertBadge = 'GAS';
+      w.seeker.badgeTimer = 2.0;
+    }
+  } else if (ev.type === 'steam_blowout') {
+    if (Math.random() < dt * 6 && w.vents.length === 0) {
+      const a = Math.random() * Math.PI * 2;
+      const r = Math.random() * 14;
+      spawnParticles(w, ev.centerX + Math.cos(a) * r, 0.3, ev.centerZ + Math.sin(a) * r, 1, '#ffe7c4', 0.8, 2.4);
+    }
+  }
+
+  if (ev.timer <= 0) {
+    w.stats.eventsSurvived++;
+    ev.phase = 'idle';
+    ev.type = null;
+    ev.timer = 0;
+    ev.nextCooldown = 28 + Math.random() * 14;
+    SFX.eventClear();
+  }
+}
+
+export function updateDecoyFlares(w: WorldState, dt: number): void {
+  for (let i = w.decoyFlares.length - 1; i >= 0; i--) {
+    const fl = w.decoyFlares[i];
+    fl.timer -= dt;
+    fl.pulseAccum += dt;
+    if (Math.random() < dt * 10) {
+      spawnParticles(w, fl.x, fl.y + 0.4, fl.z, 1, Math.random() < 0.6 ? '#ff6b4a' : '#ffe066', 0.55, 2.0);
+    }
+    if (fl.pulseAccum >= 2.2) {
+      fl.pulseAccum = 0;
+      emitNoiseRipple(w, fl.x, fl.z, 12.5, '#ff6b4a', fl.ownerRole === 'hider', fl.y);
+      if (fl.ownerRole === 'hider' && w.seeker && !w.seeker.isPlayer && w.graceTimer <= 0 && w.seeker.aiState !== 'PURSUE') {
+        w.seeker.investigatePos = { x: fl.x, z: fl.z, floor: fl.floor };
+        w.seeker.investigateTimer = 5.5;
+        w.seeker.aiState = 'INVESTIGATE';
+      }
+    }
+    if (fl.timer <= 0) {
+      w.decoyFlares.splice(i, 1);
+    }
+  }
+}
+
+export interface ShiftCreditBreakdown {
+  creditsEarned: number;
+  parts: string[];
+  survivalSeconds: number;
+  tagsScored: number;
+}
+
+export function calculateShiftCredits(
+  w: WorldState,
+  config: ShiftConfig,
+  playerWon: boolean,
+): ShiftCreditBreakdown {
+  const diff = DIFFS[config.diff];
+  const survivalSeconds = Math.max(0, Math.round(w.stats.shiftElapsed));
+  const tagsScored = w.stats.eliminations;
+  const parts: string[] = [];
+  let credits = 0;
+
+  // Anti-abuse floor: genuine shift engagement (>10s or any tag/flush or victory)
+  const engaged = playerWon || survivalSeconds >= 10 || tagsScored > 0 || w.stats.flushes > 0;
+  if (!engaged) {
+    return { creditsEarned: 0, parts: ['Shift aborted early (<10s)'], survivalSeconds, tagsScored };
+  }
+
+  if (config.role === 'hider') {
+    const survCr = Math.max(5, Math.round(survivalSeconds * 0.5));
+    credits += survCr;
+    parts.push(`Survival Time (${survivalSeconds}s) +${survCr} CR`);
+    if (playerWon) {
+      credits += diff.winAP;
+      parts.push(`${diff.label} Shift Win +${diff.winAP} CR`);
+      if (w.peakMeter < 25) {
+        credits += 50;
+        parts.push('Ghost Shift (<25% Alert) +50 CR');
+      }
+    }
+    if (w.stats.valvesPulled > 0) {
+      const decCr = Math.min(40, w.stats.valvesPulled * 10);
+      credits += decCr;
+      parts.push(`Decoys & Valves (${w.stats.valvesPulled}) +${decCr} CR`);
+    }
+    if (w.stats.stunsLanded > 0) {
+      const stCr = w.stats.stunsLanded * 20;
+      credits += stCr;
+      parts.push(`Seeker Stuns (${w.stats.stunsLanded}) +${stCr} CR`);
+    }
+  } else {
+    if (tagsScored > 0) {
+      const tagCr = tagsScored * 28;
+      credits += tagCr;
+      parts.push(`Successful Tags (${tagsScored}) +${tagCr} CR`);
+    }
+    if (w.stats.flushes > 0) {
+      const flCr = w.stats.flushes * 12;
+      credits += flCr;
+      parts.push(`Vessel Flushes (${w.stats.flushes}) +${flCr} CR`);
+    }
+    if (w.stats.thermalPings > 0) {
+      const tpCr = Math.min(35, w.stats.thermalPings * 5);
+      credits += tpCr;
+      parts.push(`Thermal Pings (${w.stats.thermalPings}) +${tpCr} CR`);
+    }
+    if (playerWon) {
+      credits += diff.winAP;
+      parts.push(`${diff.label} Sweep Win +${diff.winAP} CR`);
+      if (w.shiftTimer >= 40) {
+        credits += 45;
+        parts.push('Rapid Sweep Bonus +45 CR');
+      }
+    } else if (credits === 0) {
+      credits += 15;
+      parts.push('Patrol Effort +15 CR');
+    }
+  }
+
+  if (w.stats.eventsSurvived > 0) {
+    const evCr = w.stats.eventsSurvived * 15;
+    credits += evCr;
+    parts.push(`Emergency Events (${w.stats.eventsSurvived}) +${evCr} CR`);
+  }
+
+  if (config.passivePerk === 'telemetry_booster' && credits > 0) {
+    const bonus = Math.max(5, Math.round(credits * 0.25));
+    credits += bonus;
+    parts.push(`Telemetry Booster (+25%) +${bonus} CR`);
+  }
+
+  return { creditsEarned: credits, parts, survivalSeconds, tagsScored };
 }
 
 export function updateVisualFX(w: WorldState, dt: number): void {
@@ -2751,6 +3285,8 @@ export function stepSimulation(
     w.shake = 0.24;
   }
 
+  updateDynamicShiftEvents(w, config, dt);
+  updateDecoyFlares(w, dt);
   updateWorldHazards(w, config, dt, true);
 
   if (w.seeker) {
